@@ -1,0 +1,18 @@
+{
+  "GROUP0.ROW_LC": "ROW_LC1",
+  "GROUP0.COL_LC": "COL_LC1",
+  "GROUP1.ROW_LC": "ROW_LC0",
+  "GROUP1.COL_LC": "COL_LC0",
+  "GROUP2.ROW_LC": "ROW_LC4",
+  "GROUP2.COL_LC": "COL_LC4",
+  "STREAM.stream0": "READ_STREAM1",
+  "STREAM.stream1": "READ_STREAM0",
+  "STREAM.stream2": "WRITE_STREAM0",
+  "DRAM_LC.LC6": "LC18",
+  "DRAM_LC.LC4": "LC13",
+  "DRAM_LC.LC3": "LC2",
+  "DRAM_LC.LC1": "LC3",
+  "DRAM_LC.LC2": "LC1",
+  "DRAM_LC.LC5": "LC6",
+  "DRAM_LC.LC0": "LC4"
+}

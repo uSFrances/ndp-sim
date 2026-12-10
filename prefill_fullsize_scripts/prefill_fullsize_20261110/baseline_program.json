@@ -1,0 +1,4911 @@
+{
+  "params": {
+    "hidden_size": 896,
+    "intermediate_size": 1792,
+    "num_attention_heads": 7,
+    "num_key_value_heads": 1,
+    "head_dim": 128,
+    "num_hidden_layers": 2,
+    "sequence_length": 32,
+    "slice_per_head": 4,
+    "used_slices": 28,
+    "kv_padding_a": 256,
+    "kv_padding_b": 1024,
+    "target_op": "all"
+  },
+  "used_slices": 28,
+  "operators": [
+    {
+      "id": "op0",
+      "type": "prefill_remote_summac_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            1
+          ],
+          "remapping": null,
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 2
+      }
+    },
+    {
+      "id": "op1",
+      "type": "prefill_mac_SFU_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "sequence_length"
+          ],
+          "source": "op0",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "bank_interleave": 2,
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op2",
+      "type": "prefill_mul_fp32MN_fp32M_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "source": {
+            "type": "external"
+          },
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            "sequence_length"
+          ],
+          "source": "op1",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op3",
+      "type": "prefill_mul_fp32MN_fp32N_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            3,
+            4,
+            5,
+            6,
+            7,
+            1,
+            2,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op2"
+        },
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          2,
+          0,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op4",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "hidden_size//used_slices",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op3",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          1,
+          2,
+          5,
+          6,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op5",
+      "type": "prefill_add_fp16MN_fp32N_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            0,
+            1,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op4"
+        },
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "remapping": [
+          0,
+          3,
+          4,
+          5,
+          6,
+          7,
+          1,
+          2,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op6",
+      "type": "prefill_mul_fp32MN_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op5"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "remapping": null,
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op7",
+      "type": "prefill_mul_fp32MN_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op5"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "remapping": null,
+        "type": "rope_slice_xor2",
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op8",
+      "type": "prefill_add_fp32MN_fp32MN_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "source": "op6",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "source": "op7",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          5,
+          6,
+          1,
+          2,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op9",
+      "type": "prefill_remote_summac_4slice_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length",
+            "kv_padding_a"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            1
+          ],
+          "remapping": null,
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 2
+      }
+    },
+    {
+      "id": "op10",
+      "type": "prefill_mac_SFU_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "sequence_length"
+          ],
+          "source": "op9",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "bank_interleave": 2,
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op11",
+      "type": "prefill_mul_fp32MN_fp32M_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "kv_padding_a"
+          ],
+          "source": {
+            "type": "external"
+          },
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            "sequence_length"
+          ],
+          "source": "op10",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "kv_padding_a"
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op12",
+      "type": "prefill_mul_fp32MN_fp32N_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "kv_padding_a"
+          ],
+          "remapping": [
+            0,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            1,
+            2,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op11"
+        },
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "kv_padding_a"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "kv_padding_a"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          2,
+          0,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op13",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "kv_padding_a",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op12",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "kv_padding_b",
+            1,
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "kv_padding_b",
+            1,
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          1,
+          2,
+          5,
+          6,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op14",
+      "type": "prefill_add_fp16MN_fp32N_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            0,
+            1,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op13"
+        },
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "remapping": [
+          0,
+          3,
+          4,
+          5,
+          6,
+          7,
+          1,
+          2,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op15",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "kv_padding_a",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op12",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "kv_padding_b",
+            1,
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "kv_padding_b",
+            1,
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "dtype": "fp16",
+        "remapping": null,
+        "write_reg_hint": "row_writeback(reorder(n8,m8)->(m8,n8))",
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op16",
+      "type": "prefill_add_V_fp16MN_fp32N_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op15"
+        },
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          5,
+          6,
+          1,
+          2,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op17",
+      "type": "prefill_mul_fp32MN_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op14"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "remapping": null,
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op18",
+      "type": "prefill_mul_fp32MN_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op14"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "remapping": null,
+        "type": "rope_slice_xor2",
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op19",
+      "type": "prefill_add_fp32MN_fp32MN_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "source": "op17",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "num_key_value_heads*head_dim//slice_per_head"
+          ],
+          "source": "op18",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "num_key_value_heads*head_dim//slice_per_head"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          5,
+          6,
+          1,
+          2,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op20",
+      "type": "prefill_gemm_local_qkt",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "sequence_length",
+            1,
+            "head_dim//slice_per_head"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op8",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "dtype": "fp16",
+          "source": "op19",
+          "axis_view": {
+            "producer_to_consumer": {
+              "M": "N",
+              "N": "K"
+            },
+            "kind": "transpose"
+          },
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B'": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "head_dim//slice_per_head"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "dtype": "fp16",
+          "source": "op19"
+        }
+      },
+      "output": {
+        "bank_interleave": 2,
+        "shape": [
+          1,
+          "sequence_length",
+          "sequence_length"
+        ],
+        "remapping": [
+          1,
+          2,
+          3,
+          6,
+          7,
+          4,
+          5,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op21",
+      "type": "prefill_remote_sum_qkt_4slice_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length*sequence_length",
+            "slice_per_head"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op20"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            1
+          ],
+          "remapping": null,
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length*sequence_length"
+        ],
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 2
+      }
+    },
+    {
+      "id": "op22",
+      "type": "prefill_mac_fp32MN_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length",
+            "sequence_length"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op21"
+        },
+        "C": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "sequence_length"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "sequence_length"
+        ],
+        "remapping": null,
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op23",
+      "type": "prefill_max_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "sequence_length"
+          ],
+          "source": "op22",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op24",
+      "type": "prefill_sub_SFU_fp32MN_fp32M_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "sequence_length"
+          ],
+          "source": "op22",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "sequence_length"
+          ],
+          "source": "op23",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "sequence_length"
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op25",
+      "type": "prefill_sum_rec_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "sequence_length"
+          ],
+          "source": "op24",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op26",
+      "type": "prefill_mul_fp32MN_fp32M_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "sequence_length"
+          ],
+          "source": "op24",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "sequence_length"
+          ],
+          "source": "op25",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "sequence_length"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          5,
+          6,
+          1,
+          2,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op27",
+      "type": "prefill_gemm_local",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "sequence_length",
+            1,
+            "sequence_length"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "dtype": "fp16",
+          "source": "op26",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "head_dim//slice_per_head",
+            "sequence_length"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "dtype": "fp16",
+          "source": "op16",
+          "write_reg_hint": "reorder(n8,m2)->(m2,n8)"
+        },
+        "B'": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "head_dim//slice_per_head",
+            "sequence_length"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "dtype": "fp16",
+          "source": "op16"
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "head_dim//slice_per_head"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          3,
+          4,
+          1,
+          2,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op28",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "hidden_size//used_slices",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op27",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          1,
+          2,
+          5,
+          6,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op29",
+      "type": "prefill_add_fp32MN_fp16MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op28"
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 2
+      }
+    },
+    {
+      "id": "op30",
+      "type": "prefill_remote_summac_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op29"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            1
+          ],
+          "remapping": null,
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ],
+        "bank_interleave": 2
+      }
+    },
+    {
+      "id": "op31",
+      "type": "prefill_mac_SFU_fp32MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "sequence_length"
+          ],
+          "source": "op30",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          1,
+          "sequence_length"
+        ],
+        "bank_interleave": 2,
+        "remapping": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          0,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op32",
+      "type": "prefill_mul_fp32MN_fp32M_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "source": "op29",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            1,
+            "sequence_length"
+          ],
+          "source": "op31",
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ]
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op33",
+      "type": "prefill_mul_fp32MN_fp32N_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            3,
+            4,
+            5,
+            6,
+            7,
+            1,
+            2,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op32"
+        },
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          2,
+          0,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op34",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "hidden_size//used_slices",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op33",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "intermediate_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "intermediate_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "intermediate_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          1,
+          2,
+          5,
+          6,
+          7,
+          3,
+          4,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op35",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "hidden_size//used_slices",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op33",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,n2)->(n2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "intermediate_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "hidden_size",
+            1,
+            "intermediate_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "intermediate_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          1,
+          2,
+          5,
+          6,
+          7,
+          3,
+          4,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op36",
+      "type": "prefill_silu_fp16MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "intermediate_size//used_slices"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op34"
+        }
+      },
+      "output": {
+        "shape": [
+          1,
+          "sequence_length",
+          "intermediate_size//used_slices"
+        ],
+        "remapping": null,
+        "bank_interleave": 1
+      }
+    },
+    {
+      "id": "op37",
+      "type": "prefill_mul_fp32MN_fp16MN_fp16MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "intermediate_size//used_slices"
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op36"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "intermediate_size//used_slices"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op35"
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "intermediate_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          6,
+          7,
+          1,
+          2,
+          3,
+          4,
+          5,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op38",
+      "type": "prefill_gemm_ring_4slice",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 1,
+          "shape": [
+            "intermediate_size//used_slices",
+            "sequence_length",
+            1
+          ],
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op37",
+          "dtype": "fp16",
+          "write_reg_hint": "reorder(m8,k2)->(k2,m8)"
+        },
+        "B": {
+          "bank_interleave": 2,
+          "shape": [
+            "intermediate_size",
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external"
+          },
+          "write_reg_hint": "reorder(n8,k2)->(k2,n8)",
+          "dtype": "fp16"
+        },
+        "B'": {
+          "bank_interleave": 2,
+          "shape": [
+            "intermediate_size",
+            1,
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": {
+            "type": "external",
+            "dtype": "fp16"
+          }
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "dtype": "fp16",
+        "remapping": [
+          0,
+          1,
+          2,
+          5,
+          6,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    {
+      "id": "op39",
+      "type": "prefill_add_fp32MN_fp16MN_fp32MN",
+      "used_slices": "0b1111111111111111111111111111",
+      "inputs": {
+        "A": {
+          "bank_interleave": 2,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "remapping": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            0,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op29"
+        },
+        "B": {
+          "bank_interleave": 1,
+          "shape": [
+            1,
+            "sequence_length",
+            "hidden_size//used_slices"
+          ],
+          "dtype": "fp16",
+          "remapping": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "source": "op38"
+        }
+      },
+      "output": {
+        "bank_interleave": 1,
+        "shape": [
+          1,
+          "sequence_length",
+          "hidden_size//used_slices"
+        ],
+        "remapping": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    }
+  ],
+  "generation_notes": {
+    "name": "layer0_bank2_fused_v2",
+    "source_program": "layer0_bank2_fix.json",
+    "source_program_sha256": "f92b95455e682f3bf65bc6718e039017d7ce70e64e9d35634627d36e7bdb78bf",
+    "source_operator_count": 43,
+    "operator_count": 40,
+    "execution_order": [
+      "op0",
+      "op1",
+      "op2",
+      "op3",
+      "op4",
+      "op5",
+      "op6",
+      "op7",
+      "op8",
+      "op9",
+      "op10",
+      "op11",
+      "op12",
+      "op13",
+      "op14",
+      "op15",
+      "op16",
+      "op17",
+      "op18",
+      "op19",
+      "op20",
+      "op21",
+      "op22",
+      "op23",
+      "op24",
+      "op25",
+      "op26",
+      "op27",
+      "op28",
+      "op29",
+      "op30",
+      "op31",
+      "op32",
+      "op33",
+      "op34",
+      "op35",
+      "op36",
+      "op37",
+      "op38",
+      "op39"
+    ],
+    "source_execution_order_preserved": true,
+    "fusion_points": [
+      {
+        "source_operator_indices": [
+          0,
+          1
+        ],
+        "fused_operator": "op0",
+        "following_operator": "op1",
+        "type": "prefill_remote_summac_fp32MN_fp32MN"
+      },
+      {
+        "source_operator_indices": [
+          10,
+          11
+        ],
+        "fused_operator": "op9",
+        "following_operator": "op10",
+        "type": "prefill_remote_summac_4slice_fp32MN_fp32MN"
+      },
+      {
+        "source_operator_indices": [
+          32,
+          33
+        ],
+        "fused_operator": "op30",
+        "following_operator": "op31",
+        "type": "prefill_remote_summac_fp32MN_fp32MN"
+      }
+    ],
+    "operator_provenance": [
+      {
+        "id": "op0",
+        "source_operator_indices": [
+          0,
+          1
+        ]
+      },
+      {
+        "id": "op1",
+        "source_operator_indices": [
+          2
+        ]
+      },
+      {
+        "id": "op2",
+        "source_operator_indices": [
+          3
+        ]
+      },
+      {
+        "id": "op3",
+        "source_operator_indices": [
+          4
+        ]
+      },
+      {
+        "id": "op4",
+        "source_operator_indices": [
+          5
+        ]
+      },
+      {
+        "id": "op5",
+        "source_operator_indices": [
+          6
+        ]
+      },
+      {
+        "id": "op6",
+        "source_operator_indices": [
+          7
+        ]
+      },
+      {
+        "id": "op7",
+        "source_operator_indices": [
+          8
+        ]
+      },
+      {
+        "id": "op8",
+        "source_operator_indices": [
+          9
+        ]
+      },
+      {
+        "id": "op9",
+        "source_operator_indices": [
+          10,
+          11
+        ]
+      },
+      {
+        "id": "op10",
+        "source_operator_indices": [
+          12
+        ]
+      },
+      {
+        "id": "op11",
+        "source_operator_indices": [
+          13
+        ]
+      },
+      {
+        "id": "op12",
+        "source_operator_indices": [
+          14
+        ]
+      },
+      {
+        "id": "op13",
+        "source_operator_indices": [
+          15
+        ]
+      },
+      {
+        "id": "op14",
+        "source_operator_indices": [
+          16
+        ]
+      },
+      {
+        "id": "op15",
+        "source_operator_indices": [
+          20
+        ]
+      },
+      {
+        "id": "op16",
+        "source_operator_indices": [
+          21
+        ]
+      },
+      {
+        "id": "op17",
+        "source_operator_indices": [
+          17
+        ]
+      },
+      {
+        "id": "op18",
+        "source_operator_indices": [
+          18
+        ]
+      },
+      {
+        "id": "op19",
+        "source_operator_indices": [
+          19
+        ]
+      },
+      {
+        "id": "op20",
+        "source_operator_indices": [
+          22
+        ]
+      },
+      {
+        "id": "op21",
+        "source_operator_indices": [
+          23
+        ]
+      },
+      {
+        "id": "op22",
+        "source_operator_indices": [
+          24
+        ]
+      },
+      {
+        "id": "op23",
+        "source_operator_indices": [
+          25
+        ]
+      },
+      {
+        "id": "op24",
+        "source_operator_indices": [
+          26
+        ]
+      },
+      {
+        "id": "op25",
+        "source_operator_indices": [
+          27
+        ]
+      },
+      {
+        "id": "op26",
+        "source_operator_indices": [
+          28
+        ]
+      },
+      {
+        "id": "op27",
+        "source_operator_indices": [
+          29
+        ]
+      },
+      {
+        "id": "op28",
+        "source_operator_indices": [
+          30
+        ]
+      },
+      {
+        "id": "op29",
+        "source_operator_indices": [
+          31
+        ]
+      },
+      {
+        "id": "op30",
+        "source_operator_indices": [
+          32,
+          33
+        ]
+      },
+      {
+        "id": "op31",
+        "source_operator_indices": [
+          34
+        ]
+      },
+      {
+        "id": "op32",
+        "source_operator_indices": [
+          35
+        ]
+      },
+      {
+        "id": "op33",
+        "source_operator_indices": [
+          36
+        ]
+      },
+      {
+        "id": "op34",
+        "source_operator_indices": [
+          37
+        ]
+      },
+      {
+        "id": "op35",
+        "source_operator_indices": [
+          38
+        ]
+      },
+      {
+        "id": "op36",
+        "source_operator_indices": [
+          39
+        ]
+      },
+      {
+        "id": "op37",
+        "source_operator_indices": [
+          40
+        ]
+      },
+      {
+        "id": "op38",
+        "source_operator_indices": [
+          41
+        ]
+      },
+      {
+        "id": "op39",
+        "source_operator_indices": [
+          42
+        ]
+      }
+    ],
+    "bank_policy": "Fused A/B/D and the following MAC A/D are dual-bank. Direct producer/consumer views are updated together. Other source-program bank policies and layout fixes are preserved.",
+    "source_ports_changed_to_dual_bank": [
+      {
+        "source_operator_index": 0,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 0,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 10,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 10,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 32,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 32,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 31,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 2,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 2,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 12,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 12,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 34,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 34,
+        "port": "D"
+      },
+      {
+        "source_operator_index": 3,
+        "port": "B"
+      },
+      {
+        "source_operator_index": 13,
+        "port": "B"
+      },
+      {
+        "source_operator_index": 35,
+        "port": "A"
+      },
+      {
+        "source_operator_index": 35,
+        "port": "B"
+      },
+      {
+        "source_operator_index": 42,
+        "port": "A"
+      }
+    ],
+    "dual_bank_weight_operators": [
+      "op4",
+      "op13",
+      "op15",
+      "op28",
+      "op34",
+      "op35",
+      "op38"
+    ],
+    "constant_B": "Each fused operator adds an external logical fp32 scalar B with shape [1,1,1], bank_interleave=2 and remapping=null.",
+    "configuration_package_generated": true,
+    "parent_program": "layer0_bank2_fused.json",
+    "parent_sha256": "2e14fbf8f21283e6c6271f778dca9c192d2168da06a43f7907e0118920607a26",
+    "qkt_change": {
+      "producer": "op20",
+      "reduction": "op21",
+      "consumer": "op22",
+      "validated_test": "tst2_v2 / D:/resnets/3out_2",
+      "input_layout": "Retain whole-layer producer views and A/B read hints; do not pre-repack internal data.",
+      "storage": "op20 logical [1,32,32] with shared physical four-slot [1,1024,4]; initialize only last three slots to zero."
+    }
+  }
+}
