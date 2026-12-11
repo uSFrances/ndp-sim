@@ -115,7 +115,9 @@ class ExecutionPlanPipeline:
         project_root = Path(__file__).resolve().parents[2]
         repo_root = project_root.parent
         op_json_root = repo_root / "jsons"
-        bitstream_script = str(repo_root / "bitstream" / "main.py")
+        bitstream_script = os.environ.get(
+            "NDP_BITSTREAM_SCRIPT", str(repo_root / "bitstream" / "main.py")
+        )
 
         updated_templates = dict(templates)
         jsons_dir = output_dir / "jsons"
@@ -175,13 +177,12 @@ class ExecutionPlanPipeline:
                 env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
             )
             if result.returncode != 0:
-                print(
+                raise RuntimeError(
                     f"[pipeline] bitstream regeneration failed for "
                     f"{op.op_id} ({op.op_type}) (rc={result.returncode}):\n"
                     f"  stdout: {result.stdout.strip()}\n"
                     f"  stderr: {result.stderr.strip()}"
                 )
-                continue
 
             # Clear the mapping cache so reload happens from the
             # operator-specific mapping_review.json.
@@ -191,11 +192,10 @@ class ExecutionPlanPipeline:
             # per-operator config directory.
             parsed_path = op_config_dir / "parsed_bitstream.txt"
             if not parsed_path.is_file():
-                print(
+                raise FileNotFoundError(
                     f"[pipeline] parsed bitstream missing for {op.op_id}"
                     f" ({op.op_type})"
                 )
-                continue
 
             raw: dict[str, object] = {"bitstream_file": str(parsed_path)}
             config_stream = _load_template_from_bitstream_file(

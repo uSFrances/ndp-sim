@@ -850,6 +850,14 @@ def write_install_manifest(
             else:
                 manifest_name = input_name
             input_spec = op.inputs.get(input_name)
+            # Internal inputs are populated by their producer during execution.
+            # Keep Golden reference files outside the runtime loading manifest.
+            if (
+                input_spec is None
+                or input_spec.source is None
+                or input_spec.source.source_type != InputSourceType.EXTERNAL
+            ):
+                continue
             io_key = f"{op.op_id}.input.{input_name}"
             tensor_name = address_plan.operator_io_to_tensor.get(io_key)
             if tensor_name is None:

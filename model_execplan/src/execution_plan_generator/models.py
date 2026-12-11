@@ -24,6 +24,7 @@ class TensorSpec:
     special_type: str | None = None
     write_reg_hint: str | None = None
     bank_interleave: int = 1
+    slice_byte_offsets: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)

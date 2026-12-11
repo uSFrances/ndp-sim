@@ -5,13 +5,13 @@ import sys
 import time
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = BASE_DIR / 'jsons' / 'prefill_gemm_ring_4slice.json'
 DEFAULT_TEMPLATE_JSON = DEFAULT_CONFIG_PATH
 DEFAULT_GENERATED_JSON_DIR = BASE_DIR / 'generated_jsons'
 DEFAULT_OUTPUT_BASE_DIR = BASE_DIR / 'slices_output'
 DEFAULT_JSON_OUT_DIR = BASE_DIR / 'jsons'
-BITSTREAM_CMD = [sys.executable, "bitstream/main.py", "--visualize-placement", "-c", "{json_path}", "-o", "{out_dir}"]
+BITSTREAM_CMD = [sys.executable, str(BASE_DIR / "bitstream" / "main.py"), "--visualize-placement", "-c", "{json_path}", "-o", "{out_dir}"]
 DEFAULT_SLICE_COUNT = 4
 
 
@@ -131,7 +131,7 @@ def run_and_check(json_path: Path, out_dir: Path) -> None:
     while True:
         cmd = [arg.format(json_path=json_path, out_dir=out_dir) for arg in BITSTREAM_CMD]
         print(f'Running: {" ".join(cmd)}')
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        result = subprocess.run(cmd, cwd=BASE_DIR, capture_output=True, text=True, check=False)
         combined_output = (result.stdout or '') + (result.stderr or '')
         # Print to terminal in real-time (already captured, print now)
         sys.stdout.write(combined_output)

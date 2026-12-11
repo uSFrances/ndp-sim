@@ -39,10 +39,13 @@ class AddressPlanner:
     MAX_ROWS = 8192
     MAX_COLS = 64
 
-    def __init__(self, element_bytes: int = 4) -> None:
+    def __init__(self, element_bytes: int = 4, row_alignment: int = 1) -> None:
         if element_bytes <= 0:
             raise ValueError("element_bytes must be positive.")
+        if row_alignment < 1:
+            raise ValueError("row_alignment must be positive.")
         self._element_bytes = element_bytes
+        self._row_alignment = row_alignment
         self._dtype_bytes = {
             "fp16": 2,
             "fp32": 4,
@@ -691,6 +694,12 @@ class AddressPlanner:
         avoid_group: int | None = None,
         force_bank: int | None = None,
     ) -> tuple[AddressAssignment, int, int, int, int]:
+        if self._row_alignment > 1:
+            align = self._row_alignment
+            for bank, cursor in enumerate(bank_cursors):
+                if cursor.col or cursor.row % align:
+                    aligned_row = ((cursor.row + (1 if cursor.col > 0 else 0) + align - 1) // align) * align
+                    bank_cursors[bank] = _AddressCursor(bank=cursor.bank, row=aligned_row, col=0)
         span = bank_span if bank_span is not None else interleave
         size_bytes = self._tensor_size_bytes(
             tensor_name=tensor_name,

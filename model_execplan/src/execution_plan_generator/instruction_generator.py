@@ -276,6 +276,8 @@ class InstructionGenerator:
                         base_seed_value=base_seed_value,
                         slice_id=effective_addr_slice_id,
                     )
+                    if input_spec.slice_byte_offsets is not None:
+                        slice_base_addr += input_spec.slice_byte_offsets[slice_id]
                     reg_writes = self._expand_field_to_register_writes(
                         field_key=reg_field_key,
                         field_value=slice_base_addr,

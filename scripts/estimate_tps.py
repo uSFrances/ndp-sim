@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_CYCLE_SUMMARY = BASE_DIR / "doc" / "local_mse0_wdata_op_cycle_summary.json"
 DEFAULT_GRAPH = (
     BASE_DIR
@@ -791,7 +791,7 @@ def write_insufficient_data_report(
     lines.append("## Next steps")
     lines.append("")
     lines.append("1. Run or merge the RTL simulation summary until all expected op ids are present.")
-    lines.append("2. Re-run with the combined summary: `python estimate_tps.py --cycle-summary <summary>.json`.")
+    lines.append("2. Re-run with the combined summary: `python scripts/estimate_tps.py --cycle-summary <summary>.json`.")
     lines.append("3. Use `--allow-partial` only for debugging; its TPS is not a valid full-layer result.")
     lines.append("")
     if warnings:

@@ -181,6 +181,20 @@ def _parse_input_tensor(raw_tensor: Any, op_id: str, name: str, params: dict[str
     write_reg_hint = _parse_write_reg_hint(raw_tensor, f"Operator {op_id}: input {name}")
     source = _parse_source(_pick(raw_tensor, "source", "输入来源", "来源"), op_id, name)
     bank_interleave = _parse_bank_interleave(raw_tensor, f"Operator {op_id}: input {name}")
+    offsets = raw_tensor.get("slice_byte_offsets")
+    if offsets is not None:
+        if (
+            not isinstance(offsets, list)
+            or len(offsets) != 28
+            or any(isinstance(v, bool) or not isinstance(v, int) or v < 0 or v % 16 for v in offsets)
+        ):
+            raise JsonFormatError(
+                f"Operator {op_id}: {name} requires 28 nonnegative 16B-aligned slice_byte_offsets."
+            )
+        if source.source_type != InputSourceType.OPERATOR:
+            raise JsonFormatError(
+                f"Operator {op_id}: {name} slice_byte_offsets require a computed internal source."
+            )
 
     return TensorSpec(
         shape=shape,
@@ -190,6 +204,7 @@ def _parse_input_tensor(raw_tensor: Any, op_id: str, name: str, params: dict[str
         special_type=special_type,
         write_reg_hint=write_reg_hint,
         bank_interleave=bank_interleave,
+        slice_byte_offsets=tuple(offsets) if offsets is not None else None,
     )
 
 

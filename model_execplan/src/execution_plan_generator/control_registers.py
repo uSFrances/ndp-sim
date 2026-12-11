@@ -139,6 +139,47 @@ def parse_base_addr(value: int | str, bits: int = BASE_ADDR_BITS) -> int:
     return parsed
 
 
+DRAM_ROW_ADDR_SHIFT = 10   # 64 cols * 16 bytes/col = 1024 bytes per row
+DRAM_BANK_ADDR_SHIFT = 23  # 2^13 row slots * 1024 bytes per bank address stride
+DRAM_MAX_PHYSICAL_ROW = 6143  # rows 0..6143 read DRAM; rows >= 6144 return AG built-in 128-bit constants
+
+# Hardware AG constant row mapping: (dtype, scalar_value) -> row index (returns a 128-bit vector without DRAM read).
+AG_CONSTANT_ROWS: dict[tuple[str, int], int] = {
+    ("fp32", 1): 6144,   # fp32  1 x 4
+    ("fp16", 1): 6145,   # fp16  1 x 8
+    ("bf16", 1): 6146,   # bf16  1 x 8
+    ("int8", 1): 6147,   # int8  1 x 16
+    ("int32", 1): 6148,  # int32 1 x 4
+    ("fp32", 0): 6149,   # fp32  0 x 4
+    ("fp16", 0): 6150,   # fp16  0 x 8
+    ("bf16", 0): 6151,   # bf16  0 x 8
+    ("int8", 0): 6152,   # int8  0 x 16
+    ("int32", 0): 6153,  # int32 0 x 4
+}
+
+AG_CONSTANT_BASE_ADDRS: dict[tuple[str, int], int] = {
+    key: parse_base_addr(row << DRAM_ROW_ADDR_SHIFT)
+    for key, row in AG_CONSTANT_ROWS.items()
+}
+
+
+def ag_constant_base_addr(dtype: str, value: int, *, bank: int = 0) -> int:
+    """Return the 30-bit stream base_addr for a hardware AG built-in 128-bit constant row.
+
+    When row > DRAM_MAX_PHYSICAL_ROW (6143), the AG bypasses DRAM reads and supplies a fixed
+    constant vector according to AG_CONSTANT_ROWS (slice_id bits [29:25] are filled later during
+    instruction generation).
+    """
+    normalized_dtype = dtype.strip().lower()
+    if isinstance(value, bool) or not isinstance(value, int) or (normalized_dtype, value) not in AG_CONSTANT_ROWS:
+        supported = ", ".join(f"({dt}, {val})" for dt, val in AG_CONSTANT_ROWS)
+        raise ValueError(f"Unsupported AG constant ({dtype!r}, {value!r}); supported: {supported}")
+    if isinstance(bank, bool) or not isinstance(bank, int) or not (0 <= bank < 4):
+        raise ValueError(f"bank must be in 0..3, got {bank!r}")
+    row = AG_CONSTANT_ROWS[(normalized_dtype, value)]
+    return parse_base_addr((bank << DRAM_BANK_ADDR_SHIFT) | (row << DRAM_ROW_ADDR_SHIFT))
+
+
 def _resolve_input_base_addr(
     operator: OperatorSpec,
     address_plan: AddressPlan | None,
@@ -1918,7 +1959,7 @@ def _compute_prefill_remote_sum_qkt_4slice_fp32MN_fp32MN_control_register_update
             port1 = 32,
             port2 = 4 * a_m if a_m is not None else 0,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 
@@ -1945,7 +1986,7 @@ def _compute_prefill_remote_summac_fp32MN_fp32MN_control_register_updates(
             port1 = a_n * 32 if a_n is not None else 0,
             port2 = 32,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 def _compute_prefill_remote_summac_4slice_fp32MN_fp32MN_control_register_updates(
@@ -1977,7 +2018,7 @@ def _compute_prefill_remote_summac_4slice_fp32MN_fp32MN_control_register_updates
             port1 = a_n * 32 if a_n is not None else 0,
             port2 = 32,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 def _compute_decode_remote_summac_fp32N_fp32N_control_register_updates(
@@ -2003,7 +2044,7 @@ def _compute_decode_remote_summac_fp32N_fp32N_control_register_updates(
             port1 = a_n * 4 if a_n is not None else 0,
             port2 = 4,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 def _compute_decode_remote_summac_4slice_fp32N_fp32N_control_register_updates(
@@ -2035,7 +2076,7 @@ def _compute_decode_remote_summac_4slice_fp32N_fp32N_control_register_updates(
             port1 = a_n * 4 if a_n is not None else 0,
             port2 = 4,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 def _compute_decode_remote_sum_qkt_4slice_fp32N_fp32N_control_register_updates(
@@ -2067,7 +2108,7 @@ def _compute_decode_remote_sum_qkt_4slice_fp32N_fp32N_control_register_updates(
             port1 = a_n * 4 if a_n is not None else 0,
             port2 = 4,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 def _compute_decode_remote_sum_qkt_fp32N_fp32N_control_register_updates(
@@ -2093,7 +2134,7 @@ def _compute_decode_remote_sum_qkt_fp32N_fp32N_control_register_updates(
             port1 = a_n * 4 if a_n is not None else 0,
             port2 = 4,
         ),
-        "rd_stream1.stream_engine.stream.base_addr": parse_base_addr(6291456),
+        "rd_stream1.stream_engine.stream.base_addr": ag_constant_base_addr("fp32", 1),
     }
 
 OP_CONTROL_REGISTER_FN = {
@@ -2169,6 +2210,22 @@ def _append_remapping_register_updates(
         "B'": "rd_stream2.stream_engine.stream.address_remapping",
         "C": "rd_stream3.stream_engine.stream.address_remapping",
     }
+
+    # Register handlers use source-JSON stream indices before resource mapping.
+    # A/B/B'/C tensor names need not match stream0..3 (e.g. mul, bias-add, decode_mac, prefill_gemm).
+    source_json = _PROJECT_ROOT.parent / "jsons" / f"{operator.op_type}.json"
+    if source_json.is_file():
+        stream_engine = json.loads(source_json.read_text(encoding="utf-8-sig")).get("stream_engine", {})
+        for stream_key, stream in stream_engine.items():
+            match = re.fullmatch(r"stream(\d+)", stream_key)
+            if (
+                match is not None
+                and stream.get("mode") == "read"
+                and stream.get("target") in field_by_tensor_name
+            ):
+                field_by_tensor_name[stream["target"]] = (
+                    f"rd_stream{int(match.group(1))}.stream_engine.stream.address_remapping"
+                )
 
     for tensor_name, field_key in field_by_tensor_name.items():
         tensor = operator.inputs.get(tensor_name)

@@ -42,3 +42,5 @@ generate_python_golden/kv_cache
 !address_remapping/outputs/**
 
 llamacpp_cgraph/
+!configs/
+!configs/*.json
