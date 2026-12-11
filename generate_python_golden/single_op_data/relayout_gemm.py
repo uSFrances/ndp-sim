@@ -632,7 +632,8 @@ def kv_install_targets_for_config(config: dict[str, object]) -> list[list[int]]:
     kv_slice_count = int(config.get("kv_slice_count", 4))
     heads_per_group = int(config.get("heads_per_group", 1))
     attention_passes = int(config.get("attention_passes", 1))
-    if heads_per_group > 1 or attention_passes > 1:
+    kv_mode = str(config.get("kv_mode", "replicate"))
+    if heads_per_group > 1 or attention_passes > 1 or kv_mode == "k_local":
         # The KV projection/cache path is independent of the Q-head grouping.
         # Keep the original 4 logical KV chunks distributed over the 28
         # physical slices; attention's per-Q-slice two-head packing happens

@@ -11,6 +11,9 @@ from typing import Mapping
 import numpy as np
 
 
+from layout_plan import align_up, derive_layout_plan, is_multi_pass_config
+
+
 @dataclass(frozen=True)
 class DecodeOperatorSpec:
     op_id: str
@@ -27,6 +30,10 @@ class DecodeGoldenCase:
     spec: DecodeOperatorSpec  # operator type this instance uses
     inputs: tuple[np.ndarray, ...]
     output: np.ndarray
+    layer_index: int | None = None
+    pass_id: int | None = None
+    kv_slot: int | None = None
+    group_scope: str | None = None
 
 
 SUPPORTED_DECODE_OPERATORS: tuple[DecodeOperatorSpec, ...] = (
@@ -169,30 +176,24 @@ def resolve_target_names(target: str) -> list[str]:
     )
 
 
-def load_decode_config(path: str | Path) -> dict[str, int | str]:
+def load_decode_config(path: str | Path) -> dict[str, object]:
     with Path(path).open("r", encoding="utf-8") as stream:
-        config = json.load(stream)
+        raw = json.load(stream)
+    plan = derive_layout_plan(raw)
+    config: dict[str, object] = dict(raw)
+    config.setdefault("num_attention_heads_padded", plan.num_attention_heads_padded)
+    config.setdefault("hidden_size_padded", plan.hidden_size_padded)
+    config.setdefault("heads_per_group", int(raw.get("heads_per_group", 1)))
+    config.setdefault("attention_passes", plan.attention_passes)
+    config.setdefault("heads_per_pass", plan.heads_per_pass)
+    config.setdefault("kv_slice_count", plan.kv_slice_count)
+    config.setdefault("kv_padding_a", plan.kv_padding_a)
+    config.setdefault("kv_padding_b", plan.kv_padding_b)
+    if "head_dim_padded" in raw or plan.head_dim_padded != plan.head_dim:
+        config.setdefault("head_dim_padded", plan.head_dim_padded)
+    if "intermediate_size_padded" in raw or plan.intermediate_size_padded != plan.intermediate_size:
+        config.setdefault("intermediate_size_padded", plan.intermediate_size_padded)
     validate_decode_config(config)
-    # Materialise optional padding defaults so downstream shape expressions
-    # can use them unconditionally (small-size remains padded == real).
-    config = dict(config)
-    head_dim = int(config["head_dim"])
-    heads = int(config["num_attention_heads"])
-    heads_padded = int(config.get("num_attention_heads_padded", heads))
-    config.setdefault("num_attention_heads_padded", heads_padded)
-    config.setdefault("hidden_size_padded", heads_padded * head_dim)
-    config.setdefault("heads_per_group", 1)
-    config.setdefault("attention_passes", 1)
-    config.setdefault("heads_per_pass", heads_padded)
-    config.setdefault("kv_slice_count", 4)
-    config.setdefault(
-        "kv_padding_a",
-        int(config.get("kv_padding", 256)),
-    )
-    config.setdefault(
-        "kv_padding_b",
-        int(config.get("kv_padding", 256)) * int(config.get("kv_slice_count", 4)),
-    )
     return config
 
 
@@ -201,24 +202,59 @@ def decode_padded_dims(config: Mapping[str, object]) -> dict[str, int]:
 
     Real dimensions describe the model (`hidden_size=1536`, `heads=12`).
     Padded dimensions describe the 28-slice hardware layout
-    (`hidden_size_padded=1792`, `num_attention_heads_padded=14`).  When the
-    optional ``*_padded`` keys are absent the small-size behaviour is
-    preserved (padded == real).
+    (`hidden_size_padded=1792`, `num_attention_heads_padded=14`).  When
+    optional ``*_padded`` keys are absent, omitted layout fields are derived
+    directly without enforcing global ``heads % kv_heads == 0`` (so per-pass
+    7-head slice views also work).
     """
-
     hidden = int(config["hidden_size"])
+    intermediate = int(config["intermediate_size"])
     heads = int(config["num_attention_heads"])
-    heads_padded = int(config.get("num_attention_heads_padded", heads))
-    head_dim = int(config["head_dim"])
+    head_dim_real = int(config["head_dim"])
     slice_per_head = int(config["slice_per_head"])
+    used_slices = int(config.get("used_slices", 28))
+    hw_groups = used_slices // slice_per_head if slice_per_head else 0
+    head_dim_padded = int(
+        config.get("head_dim_padded", align_up(head_dim_real, slice_per_head * 32))
+    )
     heads_per_group = int(config.get("heads_per_group", 1))
-    hidden_padded = int(config.get("hidden_size_padded", heads_padded * head_dim))
-    attention_passes = int(config.get("attention_passes", 1))
-    heads_per_pass = int(config.get("heads_per_pass", heads_padded))
+    if "attention_passes" in config:
+        attention_passes = int(config["attention_passes"])
+    elif heads_per_group > 1:
+        attention_passes = 1
+    else:
+        attention_passes = max(1, math.ceil(heads / hw_groups)) if hw_groups else 1
+
+    if "heads_per_pass" in config:
+        heads_per_pass = int(config["heads_per_pass"])
+    elif attention_passes > 1:
+        heads_per_pass = hw_groups
+    else:
+        heads_per_pass = int(
+            config.get(
+                "num_attention_heads_padded",
+                hw_groups * heads_per_group if heads_per_group > 1 else heads,
+            )
+        )
+
+    if "num_attention_heads_padded" in config:
+        heads_padded = int(config["num_attention_heads_padded"])
+    elif heads_per_group > 1:
+        heads_padded = hw_groups * heads_per_group
+    else:
+        heads_padded = attention_passes * heads_per_pass
+
+    hidden_padded = int(
+        config.get("hidden_size_padded", align_up(hidden, used_slices * 32))
+    )
+    ffn_align = int(config.get("ffn_align", used_slices * 32))
+    intermediate_padded = int(
+        config.get("intermediate_size_padded", align_up(intermediate, ffn_align))
+    )
     groups = heads_padded // heads_per_group if heads_per_group else 0
-    chunk = head_dim // slice_per_head
+    chunk = head_dim_padded // slice_per_head
     per_slice = heads_per_group * chunk
-    pass_hidden = heads_per_pass * head_dim
+    pass_hidden = heads_per_pass * head_dim_padded
     pass_used_slices = heads_per_pass * slice_per_head
     return {
         "hidden": hidden,
@@ -227,7 +263,12 @@ def decode_padded_dims(config: Mapping[str, object]) -> dict[str, int]:
         "heads_padded": heads_padded,
         "head_padding": heads_padded - heads,
         "hidden_padding": hidden_padded - hidden,
-        "head_dim": head_dim,
+        "head_dim": head_dim_padded,
+        "head_dim_real": head_dim_real,
+        "head_dim_padded": head_dim_padded,
+        "intermediate": intermediate,
+        "intermediate_padded": intermediate_padded,
+        "q_dim": heads * head_dim_real,
         "slice_per_head": slice_per_head,
         "heads_per_group": heads_per_group,
         "groups": groups,
@@ -265,7 +306,6 @@ def validate_decode_config(config: Mapping[str, object]) -> None:
         raise ValueError("all decode dimension values must be positive")
 
     hidden_size = integer_values["hidden_size"]
-    intermediate_size = integer_values["intermediate_size"]
     used_slices = integer_values["used_slices"]
     heads = integer_values["num_attention_heads"]
     slice_per_head = integer_values["slice_per_head"]
@@ -277,13 +317,28 @@ def validate_decode_config(config: Mapping[str, object]) -> None:
     dims = decode_padded_dims(config)
     hidden_padded = dims["hidden_padded"]
     heads_padded = dims["heads_padded"]
+    head_dim_padded = dims["head_dim_padded"]
+    intermediate_padded = dims["intermediate_padded"]
+    intermediate_size = integer_values["intermediate_size"]
     kv_heads = integer_values["num_key_value_heads"]
     kv_slice_count = int(config.get("kv_slice_count", 4))
+    kv_mode = str(config.get("kv_mode", "replicate"))
+    if kv_mode not in ("replicate", "k_local", "auto"):
+        raise ValueError(f"unsupported kv_mode={kv_mode!r}")
 
-    heads_per_group = int(config.get("heads_per_group", 1))
-    attention_passes = int(config.get("attention_passes", 1))
-    heads_per_pass = int(config.get("heads_per_pass", heads_padded))
-    chunk = head_dim // slice_per_head
+    if "num_hidden_layers" in config and int(config["num_hidden_layers"]) < 1:
+        raise ValueError("num_hidden_layers must be >= 1")
+    if head_dim_padded < head_dim:
+        raise ValueError("head_dim_padded cannot be smaller than head_dim")
+    if head_dim_padded % slice_per_head:
+        raise ValueError(
+            f"head_dim_padded={head_dim_padded} must be divisible by slice_per_head={slice_per_head}"
+        )
+
+    heads_per_group = dims["heads_per_group"]
+    attention_passes = dims["attention_passes"]
+    heads_per_pass = dims["heads_per_pass"]
+    chunk = head_dim_padded // slice_per_head
     if attention_passes > 1:
         if heads_per_pass * attention_passes != heads_padded:
             raise ValueError(
@@ -296,17 +351,11 @@ def validate_decode_config(config: Mapping[str, object]) -> None:
                 "heads_per_pass * slice_per_head must equal used_slices "
                 f"({heads_per_pass} * {slice_per_head} != {used_slices})"
             )
-        pass_hidden = heads_per_pass * head_dim
-        if attention_passes * pass_hidden != hidden_padded:
-            raise ValueError(
-                "attention_passes * heads_per_pass * head_dim must equal "
-                "hidden_size_padded "
-                f"({attention_passes} * {pass_hidden} != {hidden_padded})"
-            )
+        pass_hidden = heads_per_pass * head_dim_padded
         if pass_hidden % used_slices or pass_hidden // used_slices != chunk:
             raise ValueError(
-                "heads_per_pass * head_dim must split into used_slices chunks "
-                f"of head_dim/slice_per_head={chunk}"
+                "heads_per_pass * head_dim_padded must split into used_slices chunks "
+                f"of head_dim_padded/slice_per_head={chunk}"
             )
     else:
         if heads_per_group <= 0 or heads_padded % heads_per_group:
@@ -320,52 +369,50 @@ def validate_decode_config(config: Mapping[str, object]) -> None:
                 "attention groups * slice_per_head must equal used_slices "
                 f"({groups} * {slice_per_head} != {used_slices})"
             )
-        if heads_per_group * chunk != hidden_padded // used_slices:
-            raise ValueError(
-                "heads_per_group * (head_dim // slice_per_head) must equal "
-                "hidden_size_padded // used_slices "
-                f"({heads_per_group} * {chunk} != {hidden_padded // used_slices})"
-            )
-    if heads * head_dim != hidden_size:
-        raise ValueError(
-            "num_attention_heads * head_dim must equal hidden_size "
-            f"({heads} * {head_dim} != {hidden_size})"
-        )
-    if heads_padded * head_dim != hidden_padded:
-        raise ValueError(
-            "num_attention_heads_padded * head_dim must equal hidden_size_padded "
-            f"({heads_padded} * {head_dim} != {hidden_padded})"
-        )
-    if heads_padded < heads or hidden_padded < hidden_size:
+
+    if heads_padded < heads or hidden_padded < hidden_size or intermediate_padded < intermediate_size:
         raise ValueError("padded Decode dimensions cannot be smaller than real dimensions")
     if hidden_padded % used_slices:
         raise ValueError(
             f"hidden_size_padded={hidden_padded} must be divisible by {used_slices}"
         )
-    if hidden_size % used_slices:
-        # The real hidden size only affects the RMSNorm reduction length.  It
-        # need not divide the slice count when hardware padding is used.
-        if hidden_padded == hidden_size:
-            raise ValueError(f"hidden_size={hidden_size} must be divisible by {used_slices}")
-    if intermediate_size % used_slices:
+    if hidden_size % used_slices and hidden_padded == hidden_size:
+        raise ValueError(f"hidden_size={hidden_size} must be divisible by {used_slices}")
+    if intermediate_padded % used_slices:
         raise ValueError(
-            f"intermediate_size={intermediate_size} must be divisible by {used_slices}"
+            f"intermediate_size_padded={intermediate_padded} must be divisible by {used_slices}"
+        )
+    if heads < kv_heads or heads % kv_heads:
+        raise ValueError(
+            f"num_attention_heads={heads} must be divisible by num_key_value_heads={kv_heads}"
         )
     if attention_length % slice_per_head:
         raise ValueError(
             f"decode_attention_length={attention_length} must be divisible by "
             f"slice_per_head={slice_per_head}"
         )
-    if head_dim % slice_per_head:
+    if kv_slice_count not in (4, 28):
+        raise ValueError(f"kv_slice_count={kv_slice_count} must be 4 or 28")
+    if head_dim_padded % kv_slice_count:
         raise ValueError(
-            f"head_dim={head_dim} must be divisible by slice_per_head={slice_per_head}"
+            f"head_dim_padded={head_dim_padded} must be divisible by kv_slice_count={kv_slice_count}"
         )
-    kv_dim = kv_heads * head_dim
-    if kv_slice_count <= 0 or kv_dim % kv_slice_count:
+    kv_dim_padded = kv_heads * head_dim_padded
+    if kv_mode == "replicate" and kv_dim_padded % kv_slice_count:
         raise ValueError(
-            f"num_key_value_heads*head_dim={kv_dim} must be divisible by "
+            f"num_key_value_heads*head_dim_padded={kv_dim_padded} must be divisible by "
             f"kv_slice_count={kv_slice_count}"
         )
+    if "kv_padding_b" in config and int(config["kv_padding_b"]) < hidden_size:
+        raise ValueError(
+            f"kv_padding_b={int(config['kv_padding_b'])} must be >= hidden_size={hidden_size}"
+        )
+    if "kv_padding_a" in config and "kv_padding_b" in config:
+        if int(config["kv_padding_a"]) * kv_slice_count != int(config["kv_padding_b"]):
+            raise ValueError(
+                "kv_padding_a * kv_slice_count must equal kv_padding_b "
+                f"({int(config['kv_padding_a'])} * {kv_slice_count} != {int(config['kv_padding_b'])})"
+            )
     if kv_cache_initial_length != sequence_length:
         raise ValueError(
             "kv_cache_initial_length must equal sequence_length for this one-step fixture"
@@ -499,11 +546,16 @@ def remote_sum_fp32(values: np.ndarray) -> np.float32:
     return acc
 
 
-def mac_sfu_rec_sqrt(value: np.ndarray, reduction_length: int) -> np.ndarray:
+def mac_sfu_rec_sqrt(
+    value: np.ndarray,
+    reduction_length: int,
+    eps: float = 1.0e-6,
+) -> np.ndarray:
     source = np.asarray(value, dtype=np.float32)
     scale = np.float32(1.0 / reduction_length)
+    eps_fp32 = np.float32(eps)
     biased_mean = np.asarray(
-        [fp32_fma(np.float32(1.0e-6), item, scale) for item in source.reshape(-1)],
+        [fp32_fma(eps_fp32, item, scale) for item in source.reshape(-1)],
         dtype=np.float32,
     )
     result = np.float32(1.0) / np.sqrt(biased_mean, dtype=np.float32)
@@ -1099,10 +1151,8 @@ def build_decode_golden_cases_optimized(
     All other operators are identical to the original.
     """
     validate_decode_config(config)
-    dims = decode_padded_dims(config)
-    if dims["heads_padded"] != dims["heads"] or dims["hidden_padded"] != dims["hidden"]:
-        # Full-size hardware layout: pad Q heads (12 -> 14) and hidden
-        # (1536 -> 1792) so that the 28 slices map to 2 slices per head.
+    if is_multi_pass_config(config):
+        # Full-size / multi-pass / k_local hardware layout.
         from decode_ops_full import build_decode_golden_cases_optimized_padded
 
         return build_decode_golden_cases_optimized_padded(

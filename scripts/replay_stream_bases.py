@@ -73,6 +73,7 @@ def build(graph_file: Path, output: Path, *, row_alignment: int = 1) -> dict:
                 template,
                 address_plan=addresses,
                 instance_mapping=template.instance_mapping,
+                rms_norm_eps=plan.rms_norm_eps,
             ),
         )
     encoder = InstructionGenerator()

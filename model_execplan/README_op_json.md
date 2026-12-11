@@ -262,3 +262,14 @@ PYTHONPATH=address_remapping/src python -m address_remapping.cli fill-remapping 
 # 3. 用 layer0_physic.json 生成 execution plan
 python model_execplan/main.py model_execplan/layer0_physic.json
 ```
+
+## 8. 扩展字段与硬件约束约定
+
+为保持接口精简，`OperatorSpec` **不引入泛化 `attrs` 字典**，新增特性统一通过以下窄约定表达：
+
+1. **可选 `params.rms_norm_eps`**：顶层 `params` 可选提供有限非负浮点数 `rms_norm_eps`（省略或 `null` 时保持模板默认 `1e-06`）。生效时会更新 `prefill_mac_SFU_fp32MN_fp32MN` 的 `ga_pe{0,2,4,6,8,10,12,14}.inport2.constant` 与 `decode_mac_SFU_fp32N_fp32N` 的 `ga_pe0.inport2.constant`（如 LLaMA / Mistral 使用 `1e-5`）。
+2. **`mac_SFU` 真实归一化除数**：`mac_SFU` 的 `inputs.A.shape[0]` 携带真实归约维度 `hidden_size`（例如 padding 场景下物理存储为 `1792`，但此处仍填 `1536`）。
+3. **可选 `inputs.<name>.slice_byte_offsets`**：当某输入来自上游内部算子（`source` 为算子 ID）时，可附加长度严格为 `28`、非负且 `16B` 对齐的字节偏移数组，用于在指令生成阶段为 28 个 slice 施加子视图偏移（典型场景为 `kv_mode="replicate"` 下的多 KV head 子视图读取）。
+4. **`n2n` 环规模校验**：`prefill_gemm_ring_4slice`、`decode_gemv_ring` 与 `decode_gemv_ring_new` 通过 `b_k // a_k` 推导物理环大小，硬件仅支持 `4` 或 `28`，非法比值会显式报错。
+5. **物理 DRAM 行上限与 AG 硬件常量行**：`AddressPlanner.MAX_ROWS = 6144`（物理行 `0..6143`）。行 `6144..6153` 为 AG 内置 128-bit 常量行（不读 DRAM），已在 `control_registers.py` 封装为 `AG_CONSTANT_ROWS` / `AG_CONSTANT_BASE_ADDRS` / `ag_constant_base_addr(dtype, value, bank=0)`，覆盖 `fp32 / fp16 / bf16 / int8 / int32 × {1, 0}`。
+6. **可选按块行对齐**：`AddressPlanner(row_alignment=1)` 默认按 `1` 行紧凑排布；仅在需要避开内部 tile remapping 窗口时显式传入 `row_alignment=64`。

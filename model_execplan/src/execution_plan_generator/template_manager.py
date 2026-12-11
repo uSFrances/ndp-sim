@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from typing import Callable
@@ -209,6 +210,8 @@ class OperatorTemplateManager:
             target_io_sizes = {name: tensor.shape for name, tensor in op.inputs.items()}
             target_io_sizes["D"] = op.output.shape
             base_template = self.load_template(op.op_type, target_io_sizes=target_io_sizes)
+            if execution_input.rms_norm_eps is not None:
+                base_template = replace(base_template, rms_norm_eps=execution_input.rms_norm_eps)
             control_values = (
                 self._control_register_fn(op, base_template)
                 if base_template.should_update_control_registers
@@ -230,6 +233,7 @@ class OperatorTemplateManager:
                 control_register_values=control_values,
                 config_sfu_type=base_template.config_sfu_type,
                 sfu_config_length=base_template.sfu_config_length,
+                rms_norm_eps=base_template.rms_norm_eps,
             )
         return templates
 

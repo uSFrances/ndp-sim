@@ -190,32 +190,128 @@ def write_gemv_ring_case(
     op_label: str = "",
 ) -> None:
     inputs, output_tensor = _load_case_tensors(case_entry, golden_dir)
-    weight = np.asarray(inputs["B"]).squeeze()
+    weight_raw = np.asarray(inputs["B"])
     activation = np.asarray(inputs["A"]).reshape(-1, order="F")
+    entry_id = op_label or str(case_entry.get("instance_id", case_entry.get("id", case_entry.get("name", ""))))
+    op_dir = install_dir / entry_id
+    group_scope = case_entry.get("group_scope")
+
+    if group_scope == "kv_slot":
+        if weight_raw.ndim != 3:
+            raise ValueError(
+                f"k_local kv_slot decode_gemv_ring weight must be 3D (K, head_dim_p, groups), "
+                f"got {weight_raw.shape}"
+            )
+        k_size, n_per_group, num_groups = weight_raw.shape
+        hw_params = KV_HW_PARAMS
+        logical_slices = hw_params["num_slices"]
+        ring_order = np.array(hw_params["ring_order"], dtype=np.intp)
+        ring_size = len(ring_order)
+
+        kv_pad_k = int(config.get("kv_padding_b", 0))
+        if kv_pad_k > 0:
+            if kv_pad_k > k_size:
+                padded = np.zeros((kv_pad_k, n_per_group, num_groups), dtype=weight_raw.dtype, order="F")
+                padded[:k_size, :, :] = weight_raw
+                weight_raw = padded
+                k_size = kv_pad_k
+            elif kv_pad_k < k_size:
+                if np.any(weight_raw[kv_pad_k:]):
+                    raise ValueError(
+                        f"cannot slice non-zero weight rows above kv_padding_b={kv_pad_k}"
+                    )
+                weight_raw = weight_raw[:kv_pad_k, :, :]
+                k_size = kv_pad_k
+
+        kv_pad_a = int(config.get("kv_padding_a", 0))
+        if kv_pad_a > 0:
+            pad_total = kv_pad_a * ring_size
+            if pad_total > activation.size:
+                act_pad = np.zeros(pad_total, dtype=activation.dtype)
+                act_pad[: activation.size] = activation
+                activation = act_pad
+            elif pad_total < activation.size:
+                if np.any(activation[pad_total:]):
+                    raise ValueError(
+                        f"cannot slice non-zero activation tail above {pad_total}"
+                    )
+                activation = activation[:pad_total]
+
+        if k_size % (ring_size * 8) != 0:
+            raise ValueError(
+                f"kv_slot GEMV K={k_size} must be divisible by {ring_size * 8}"
+            )
+        if n_per_group % logical_slices != 0:
+            raise ValueError(
+                f"kv_slot GEMV N={n_per_group} must divide {logical_slices} logical slices"
+            )
+        if activation.size != k_size:
+            raise ValueError(
+                f"kv_slot GEMV activation size {activation.size} != K={k_size}"
+            )
+        output_2d = np.asarray(output_tensor).reshape(n_per_group, num_groups, order="F")
+        slice_k = k_size // ring_size
+        slice_n = n_per_group // logical_slices
+        phys_map = BASE_HW_PARAMS["physical_mapping"]
+        for g_idx in range(num_groups):
+            for logical_slice in range(logical_slices):
+                n_start = logical_slice * slice_n
+                weight_slice = weight_raw[:, n_start : n_start + slice_n, g_idx]
+                weight_linearized = relayout_gemv_B_k2n8kr(
+                    weight_slice,
+                    logical_slice,
+                    slice_n,
+                    ring_order,
+                )
+                physical_slice = phys_map[g_idx * logical_slices + logical_slice]
+                a_chunk = activation[logical_slice * slice_k : (logical_slice + 1) * slice_k]
+                _write_gemv_slice(
+                    op_dir / f"slice{physical_slice:02d}",
+                    a_chunk,
+                    weight_linearized,
+                    output_2d[n_start : n_start + slice_n, g_idx],
+                )
+        return
+
+    weight = np.asarray(weight_raw).squeeze()
     output = np.asarray(output_tensor).reshape(-1, order="F")
     if weight.ndim != 2:
         raise ValueError(f"decode_gemv_ring weight must be 2D, got {weight.shape}")
 
     k_size, n_size = weight.shape
 
-    # --- Select HW params following prefill OP_SPECS convention ---
-    # q_gen: BASE (28 slices)  |  k_gen/v_gen: KV (4 logical → 28 physical)
-    kv_dim = int(config["num_key_value_heads"]) * int(config["head_dim"])  # 128
-    is_kv_gemv = (n_size == kv_dim and n_size < k_size)
+    # --- Select HW params using explicit group_scope when present ----------
+    kv_dim = int(config["num_key_value_heads"]) * int(
+        config.get("head_dim_padded", config["head_dim"])
+    )
+    if group_scope == "kv_shared_4":
+        is_kv_gemv = True
+    elif group_scope in ("global_28", "pass_q", "pass_out"):
+        is_kv_gemv = False
+    else:
+        is_kv_gemv = (n_size == kv_dim and n_size < k_size)
     hw_params = KV_HW_PARAMS if is_kv_gemv else BASE_HW_PARAMS
     logical_slices = hw_params["num_slices"]  # 4 for KV, 28 otherwise
     ring_order = np.array(hw_params["ring_order"], dtype=np.intp)
     ring_size = len(ring_order)  # 28 for BASE, 4 for KV
 
-    # --- kv_padding for K/V: pad K-dim to multiple of ring_size*2 ---
+    # --- kv_padding for K/V ------------------------------------------------
     kv_pad_k = int(config.get("kv_padding_b", 0))
-    if is_kv_gemv and kv_pad_k > k_size:
-        weight_pad = np.zeros((kv_pad_k, n_size), dtype=weight.dtype)
-        weight_pad[:k_size, :] = weight
-        weight = weight_pad
-        k_size = kv_pad_k
+    if is_kv_gemv and kv_pad_k > 0:
+        if kv_pad_k > k_size:
+            weight_pad = np.zeros((kv_pad_k, n_size), dtype=weight.dtype)
+            weight_pad[:k_size, :] = weight
+            weight = weight_pad
+            k_size = kv_pad_k
+        elif kv_pad_k < k_size:
+            if np.any(weight[kv_pad_k:]):
+                raise ValueError(
+                    f"cannot slice non-zero weight rows above kv_padding_b={kv_pad_k}"
+                )
+            weight = weight[:kv_pad_k, :]
+            k_size = kv_pad_k
 
-    # --- kv_padding for activation: pad A to kv_padding_a * ring_size ---
+    # --- kv_padding for activation: pad/slice A to kv_padding_a * ring_size
     kv_pad_a = int(config.get("kv_padding_a", 0))
     if is_kv_gemv and kv_pad_a > 0:
         pad_total = kv_pad_a * ring_size
@@ -223,6 +319,12 @@ def write_gemv_ring_case(
             act_pad = np.zeros(pad_total, dtype=activation.dtype)
             act_pad[: activation.size] = activation
             activation = act_pad
+        elif pad_total < activation.size:
+            if np.any(activation[pad_total:]):
+                raise ValueError(
+                    f"cannot slice non-zero activation tail above {pad_total}"
+                )
+            activation = activation[:pad_total]
 
     if k_size % (ring_size * 8) != 0:
         raise ValueError(
@@ -243,18 +345,10 @@ def write_gemv_ring_case(
     slice_k = k_size // ring_size        # K per ring slice
     slice_n = n_size // logical_slices   # N per logical slice
 
-    entry_id = op_label or str(case_entry.get("instance_id", case_entry.get("id", case_entry.get("name", ""))))
-    op_dir = install_dir / entry_id
-
     for logical_slice in range(logical_slices):
         n_start = logical_slice * slice_n
         weight_slice = weight[:, n_start : n_start + slice_n]  # [K, slice_n]
 
-        # GEMV-specific B relayout: k2 n8 kr (K//(r*2)) (N//8)
-        #  ・N-slice first  → [K, slice_n]
-        #  ・reshape to expose kr  → [K//(r*2), r, 2, N//8, 8]
-        #  ・ring_order reorder on kr  (per-slice roll)
-        #  ・transpose → [N//8, K//(r*2), r, 8, 2] → flatten
         weight_linearized = relayout_gemv_B_k2n8kr(
             weight_slice,
             logical_slice,
@@ -262,8 +356,6 @@ def write_gemv_ring_case(
             ring_order,
         )
 
-        # A/B/D all use physical_mapping forward: logical_slice → install_target_slices
-        # decides the physical slice; data chunk indexed directly by logical_slice.
         if is_kv_gemv:
             kv_targets = kv_install_targets_for_config(config)
             phys_slices = kv_targets[logical_slice]
@@ -364,7 +456,7 @@ def write_gemv_local_case(
     # Sub-op case: golden B covers 4 slices x sub_k K elements (stacked along K).
     # Split into 4 chunks of sub_k each, one chunk per slice.
     # Chunk c for head h → slice h*4+c.
-    if output_slices == 1 and k_size < int(config["head_dim"]):
+    if output_slices == 1 and k_size < int(config.get("head_dim_padded", config["head_dim"])):
         entry_id = op_label or str(case_entry.get("instance_id", case_entry.get("id", case_entry.get("name", ""))))
         op_dir = install_dir / entry_id
         sub_k = k_size // slices_per_head  # 32//4 = 8

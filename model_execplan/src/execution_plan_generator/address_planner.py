@@ -5,7 +5,7 @@ from math import ceil
 
 from .errors import ExecutionPlanError
 from .models import AddressAssignment, AddressPlan, ExecutionPlanInput, InputSourceType
-from .control_registers import _BP_INDEPENDENT_ADDR_OPS
+from .control_registers import DRAM_MAX_PHYSICAL_ROW, _BP_INDEPENDENT_ADDR_OPS
 
 
 @dataclass
@@ -36,7 +36,7 @@ class AddressPlanner:
     ROW_BYTES = 16 * 64
     MAX_SLAVES = 28
     MAX_BANKS = 4
-    MAX_ROWS = 8192
+    MAX_ROWS = DRAM_MAX_PHYSICAL_ROW + 1  # 6144 physical rows (0..6143); rows >= 6144 are AG constant rows
     MAX_COLS = 64
 
     def __init__(self, element_bytes: int = 4, row_alignment: int = 1) -> None:

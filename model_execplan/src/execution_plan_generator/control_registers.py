@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import math
 import re
 import struct
 from pathlib import Path
@@ -178,6 +179,25 @@ def ag_constant_base_addr(dtype: str, value: int, *, bank: int = 0) -> int:
         raise ValueError(f"bank must be in 0..3, got {bank!r}")
     row = AG_CONSTANT_ROWS[(normalized_dtype, value)]
     return parse_base_addr((bank << DRAM_BANK_ADDR_SHIFT) | (row << DRAM_ROW_ADDR_SHIFT))
+
+
+SUPPORTED_N2N_RING_SIZES: frozenset[int] = frozenset({4, 28})
+
+
+def _resolve_n2n_ring_size(a_k: int | None, b_k: int | None, op_type: str) -> int:
+    """Infer and validate the hardware n2n ring size (only 4-slice and 28-slice rings exist)."""
+    if a_k is None or b_k is None:
+        return 28
+    if a_k <= 0 or b_k <= 0 or b_k % a_k != 0:
+        raise ValueError(
+            f"{op_type}: cannot infer n2n ring size from b_k={b_k}, a_k={a_k}; expected positive exact ratio in (4, 28)."
+        )
+    ring_size = b_k // a_k
+    if ring_size not in SUPPORTED_N2N_RING_SIZES:
+        raise ValueError(
+            f"{op_type}: unsupported n2n ring size {ring_size} (b_k={b_k}, a_k={a_k}); expected 4 or 28."
+        )
+    return ring_size
 
 
 def _resolve_input_base_addr(
@@ -542,17 +562,17 @@ def _compute_prefill_mac_SFU_fp32MN_fp32MN_control_register_updates(
     d_shape = operator.output.shape
     (d_k, d_m, d_n) = d_shape
     (a_k, a_m, a_n) = a_shape if a_shape is not None else (None, None, None)
-    return {
+    inv_k_bits = _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0)
+    updates: dict[str, int] = {
         "iga_lc0.dram_loop_configs.end": a_n // 8 if a_n is not None else 0,
-        "ga_pe0.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe2.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe4.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe6.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe8.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe10.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe12.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
-        "ga_pe14.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
     }
+    for pe_idx in (0, 2, 4, 6, 8, 10, 12, 14):
+        updates[f"ga_pe{pe_idx}.general_array.PE_array.PE.inport1.constant"] = inv_k_bits
+    if template.rms_norm_eps is not None:
+        eps_bits = _to_fp32_bits(template.rms_norm_eps)
+        for pe_idx in (0, 2, 4, 6, 8, 10, 12, 14):
+            updates[f"ga_pe{pe_idx}.general_array.PE_array.PE.inport2.constant"] = eps_bits
+    return updates
 
 
 def _compute_prefill_mul_fp32MN_fp32M_fp16MN_control_register_updates(
@@ -1013,6 +1033,10 @@ def _compute_prefill_gemm_ring_4slice_control_register_updates(
     (a_k, a_m, a_n) = a_shape if a_shape is not None else (None, None, None)
     (b_k, b_m, b_n) = b_shape if b_shape is not None else (None, None, None)
 
+    ring_size = _resolve_n2n_ring_size(a_k, b_k, operator.op_type)
+    ring_loop = ring_size - 1
+    slice_sel = 1 if ring_size == 4 else 0
+
     updates: dict[str, int] = {
         "iga_lc0.dram_loop_configs.end": a_m // 32 if a_m is not None else 0,
         "iga_lc1.dram_loop_configs.end": b_n // 32 if b_n is not None else 0,
@@ -1021,15 +1045,13 @@ def _compute_prefill_gemm_ring_4slice_control_register_updates(
         "iga_pe0.lc_pe_configs.inport1.constant": _fit_i16(2 * a_k) if a_k is not None else 0,
         "iga_pe1.lc_pe_configs.inport1.constant": _fit_i16(2 * b_k) if b_k is not None else 0,
         "iga_pe3.lc_pe_configs.inport1.constant": _fit_i16(b_n // 2) if b_n is not None else 0,
-        "se_nse0.n2n.mem_loop": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "se_nse0.n2n.src_slice_sel": 1 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 0, # pyright: ignore[reportOperatorIssue]
-        "se_nse0.n2n.dst_slice_sel": 1 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 0, 
-        "buffer_manager_cluster0.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster1.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster2.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster3.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster4.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster5.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
+        "se_nse0.n2n.mem_loop": ring_loop,
+        "se_nse0.n2n.src_slice_sel": slice_sel,  # pyright: ignore[reportOperatorIssue]
+        "se_nse0.n2n.dst_slice_sel": slice_sel,
+        **{
+            f"buffer_manager_cluster{idx}.buffer_config.buffer.buffer_nbr_cnt": ring_loop
+            for idx in (0, 1, 2, 3, 4, 5)
+        },
     }
 
 
@@ -1315,18 +1337,21 @@ def _compute_decode_gemv_ring_control_register_updates(
     (b_prime_k, b_prime_m, b_prime_n) = b_prime_shape if b_prime_shape is not None else (None, None, None)
 
 
+    ring_size = _resolve_n2n_ring_size(a_k, b_k, operator.op_type)
+    ring_loop = ring_size - 1
+    slice_sel = 1 if ring_size == 4 else 0
+
     updates: dict[str, int] = {
         "iga_lc0.dram_loop_configs.end": b_n // 16 if b_n is not None else 0,
         "iga_lc3.dram_loop_configs.end": b_k // 32 if b_k is not None else 0,
         "iga_lc6.dram_loop_configs.end": a_k // 8 if a_k is not None else 0,
-        "se_nse0.n2n.mem_loop": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "se_nse0.n2n.src_slice_sel": 1 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 0, # pyright: ignore[reportOperatorIssue]
-        "se_nse0.n2n.dst_slice_sel": 1 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 0, 
-        "buffer_manager_cluster0.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster1.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster2.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster3.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster5.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
+        "se_nse0.n2n.mem_loop": ring_loop,
+        "se_nse0.n2n.src_slice_sel": slice_sel,  # pyright: ignore[reportOperatorIssue]
+        "se_nse0.n2n.dst_slice_sel": slice_sel,
+        **{
+            f"buffer_manager_cluster{idx}.buffer_config.buffer.buffer_nbr_cnt": ring_loop
+            for idx in (0, 1, 2, 3, 5)
+        },
         "rd_stream1.stream_engine.stream.dim_stride": pack_dim_stride(
             port0 = 0,
             port1 = 32,
@@ -1360,19 +1385,21 @@ def _compute_decode_gemv_ring_new_control_register_updates(
     (b_prime_k, b_prime_m, b_prime_n) = b_prime_shape if b_prime_shape is not None else (None, None, None)
 
 
+    ring_size = _resolve_n2n_ring_size(a_k, b_k, operator.op_type)
+    ring_loop = ring_size - 1
+    slice_sel = 1 if ring_size == 4 else 0
+
     updates: dict[str, int] = {
         "iga_lc0.dram_loop_configs.end": b_n // 16 if b_n is not None else 0,
         "iga_lc3.dram_loop_configs.end": b_k // 32 if b_k is not None else 0,
         "iga_lc6.dram_loop_configs.end": a_k // 8 if a_k is not None else 0,
-        "se_nse0.n2n.mem_loop": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "se_nse0.n2n.src_slice_sel": 1 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 0, # pyright: ignore[reportOperatorIssue]
-        "se_nse0.n2n.dst_slice_sel": 1 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 0, 
-        "buffer_manager_cluster0.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster1.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster2.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster3.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster4.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
-        "buffer_manager_cluster5.buffer_config.buffer.buffer_nbr_cnt": 3 if (a_k is not None and b_k is not None and a_k != 0 and (b_k // a_k) != 28) else 27,
+        "se_nse0.n2n.mem_loop": ring_loop,
+        "se_nse0.n2n.src_slice_sel": slice_sel,  # pyright: ignore[reportOperatorIssue]
+        "se_nse0.n2n.dst_slice_sel": slice_sel,
+        **{
+            f"buffer_manager_cluster{idx}.buffer_config.buffer.buffer_nbr_cnt": ring_loop
+            for idx in (0, 1, 2, 3, 4, 5)
+        },
         "rd_stream1.stream_engine.stream.dim_stride": pack_dim_stride(
             port0 = 0,
             port1 = 32,
@@ -1537,9 +1564,12 @@ def _compute_decode_mac_SFU_fp32N_fp32N_control_register_updates(
     # PE01 (rec_sqrt).  PE00 maps to ga_pe0.  Writing the prefill-style
     # ga_pe2/4/.../14 constants targets chunks that are disabled in the decode
     # template bitstream and would be rejected by target-register validation.
-    return {
+    updates: dict[str, int] = {
         "ga_pe0.general_array.PE_array.PE.inport1.constant": _to_fp32_bits(1.0 / a_k) if a_k not in (None, 0) else _to_fp32_bits(0.0),
     }
+    if template.rms_norm_eps is not None:
+        updates["ga_pe0.general_array.PE_array.PE.inport2.constant"] = _to_fp32_bits(template.rms_norm_eps)
+    return updates
 
 
 def _compute_decode_remote_sum_fp32N_fp32N_control_register_updates(
@@ -2246,6 +2276,7 @@ def compute_control_register_updates(
     apply_instance_mapping: bool = True,
     mapping_dir: Path | None = None,
     instance_mapping: dict[str, str] | None = None,
+    rms_norm_eps: float | None = None,
 ) -> dict[str, object]:
     """Placeholder for shape-driven control register computation.
 
@@ -2261,6 +2292,15 @@ def compute_control_register_updates(
 
     if address_plan is not None and template.address_plan is None:
         template = replace(template, address_plan=address_plan)
+    if rms_norm_eps is not None:
+        if (
+            isinstance(rms_norm_eps, bool)
+            or not isinstance(rms_norm_eps, (int, float))
+            or not math.isfinite(rms_norm_eps)
+            or rms_norm_eps < 0.0
+        ):
+            raise ValueError(f"rms_norm_eps must be a finite non-negative number, got {rms_norm_eps!r}")
+        template = replace(template, rms_norm_eps=float(rms_norm_eps))
 
     updates: dict[str, object] = {}
 

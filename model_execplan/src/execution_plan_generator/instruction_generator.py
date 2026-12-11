@@ -166,7 +166,15 @@ class InstructionGenerator:
             enabled_slice_ids = op.enabled_slice_ids()
             slice_mask = op.used_slices
             template = templates.get(op.op_id, OperatorTemplate(op_type=op.op_type))
-            template = replace(template, address_plan=address_plan)
+            template = replace(
+                template,
+                address_plan=address_plan,
+                rms_norm_eps=(
+                    execution_input.rms_norm_eps
+                    if execution_input.rms_norm_eps is not None
+                    else template.rms_norm_eps
+                ),
+            )
             control_register_values: dict[str, object] = dict(template.control_register_values)
             if template.should_update_control_registers:
                 dynamic_control_values = compute_control_register_updates(

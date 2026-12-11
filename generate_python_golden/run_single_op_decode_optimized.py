@@ -18,6 +18,7 @@ from decode_ops import (
     load_decode_config,
     resolve_target_names,
 )
+from layout_plan import is_multi_pass_config
 from single_op_data.decode_passthrough import write_passthrough_case
 from single_op_data.relayout_gemv import write_gemv_case
 
@@ -66,15 +67,21 @@ def _check_manifest_config(
         "hidden_size",
         "hidden_size_padded",
         "intermediate_size",
+        "intermediate_size_padded",
         "num_attention_heads",
         "num_attention_heads_padded",
         "num_key_value_heads",
         "head_dim",
+        "head_dim_padded",
         "slice_per_head",
         "used_slices",
         "kv_slice_count",
         "kv_padding_a",
         "kv_padding_b",
+        "kv_mode",
+        "has_qkv_bias",
+        "num_hidden_layers",
+        "rms_norm_eps",
         "decode_attention_length",
         "random_seed",
     )
@@ -94,10 +101,9 @@ def _prepare_install_dir(
     clear_all: bool,
 ) -> None:
     resolved = install_dir.resolve()
-    allowed_parent = (BASE_DIR / "single_op_data").resolve()
-    if allowed_parent not in resolved.parents:
-        raise ValueError(f"install directory must be inside single_op_data: {resolved}")
     if clear_all and resolved.exists():
+        if resolved == resolved.parent or resolved == BASE_DIR.resolve():
+            raise ValueError(f"refusing to clear unsafe install directory: {resolved}")
         shutil.rmtree(resolved)
     resolved.mkdir(parents=True, exist_ok=True)
     if not clear_all:
@@ -113,18 +119,27 @@ def _entry_config(entry: dict[str, object], config: dict[str, object]) -> dict[s
 
     if int(config.get("attention_passes", 1)) <= 1:
         return config
-    instance_id = str(entry.get("instance_id", ""))
-    is_pass_op = (
-        instance_id.startswith("q_")
-        or instance_id.startswith("attn_")
-        or instance_id.startswith("out_gemv_")
-    ) and instance_id.endswith(("_A", "_B"))
+    group_scope = entry.get("group_scope")
+    if entry.get("pass_id") is not None or group_scope is not None:
+        is_pass_op = entry.get("pass_id") is not None or group_scope in (
+            "pass_q",
+            "pass_attn",
+            "pass_out",
+        )
+    else:
+        instance_id = str(entry.get("instance_id", ""))
+        is_pass_op = (
+            instance_id.startswith("q_")
+            or instance_id.startswith("attn_")
+            or instance_id.startswith("out_gemv_")
+        ) and instance_id.endswith(("_A", "_B"))
     if not is_pass_op:
         return config
 
     dims = decode_padded_dims(config)
     pass_hidden = dims["pass_hidden"]
     heads_per_pass = dims["heads_per_pass"]
+    head_dim_p = dims["head_dim_padded"]
     pass_config = dict(config)
     pass_config.update(
         {
@@ -132,6 +147,8 @@ def _entry_config(entry: dict[str, object], config: dict[str, object]) -> dict[s
             "hidden_size_padded": pass_hidden,
             "num_attention_heads": heads_per_pass,
             "num_attention_heads_padded": heads_per_pass,
+            "head_dim": head_dim_p,
+            "head_dim_padded": head_dim_p,
             "heads_per_group": 1,
             "attention_passes": 1,
             "heads_per_pass": heads_per_pass,
@@ -148,12 +165,7 @@ def generate_decode_install(
     keep_existing: bool = False,
 ) -> Path:
     config = load_decode_config(config_path)
-    dims = decode_padded_dims(config)
-    padded = (
-        dims["heads_padded"] != dims["heads"]
-        or dims["hidden_padded"] != dims["hidden"]
-    )
-    suffix = "_full" if padded else ""
+    suffix = "_full" if is_multi_pass_config(config) else ""
     if manifest_path is None:
         manifest_path = (
             BASE_DIR / f"python_golden_decode_optimized{suffix}" / "manifest.json"

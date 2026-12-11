@@ -46,6 +46,7 @@ from decode_data_loader import (
     save_kv_cache,
     synthesize_layer_weights,
 )
+from layout_plan import derive_layout_plan, is_multi_pass_config
 from tensor_io import dtype_tag, save_golden_tensor
 
 
@@ -71,26 +72,44 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Do not clear the output directory before generation.",
     )
+    parser.add_argument(
+        "--weights-dir",
+        type=Path,
+        default=None,
+        help="Optional explicit directory containing exported blk.<layer>.*.bin weights.",
+    )
+    parser.add_argument(
+        "--kv-mode",
+        choices=("replicate", "k_local", "auto"),
+        default=None,
+        help="KV projection/cache layout mode ('replicate' | 'k_local' | 'auto').",
+    )
+    parser.add_argument(
+        "--num-layers",
+        type=int,
+        default=None,
+        help="Override number of decoder layers.",
+    )
+    parser.add_argument(
+        "--synthetic-weights",
+        action="store_true",
+        help="Skip disk weights and KV cache lookup and use synthetic RNG tensors.",
+    )
     return parser.parse_args()
 
 
 def prepare_output_directory(output_dir: Path, keep_existing: bool) -> None:
     resolved = output_dir.resolve()
     if not keep_existing and resolved.exists():
-        if resolved == BASE_DIR.resolve() or BASE_DIR.resolve() not in resolved.parents:
-            raise ValueError(f"refusing to clear output outside the project: {resolved}")
+        if resolved == resolved.parent or resolved == BASE_DIR.resolve():
+            raise ValueError(f"refusing to clear unsafe output directory: {resolved}")
         shutil.rmtree(resolved)
     resolved.mkdir(parents=True, exist_ok=True)
     (resolved / "sub_ops").mkdir(exist_ok=True)
 
 
 def _default_output_dir(config: dict[str, object]) -> Path:
-    dims = decode_padded_dims(config)
-    padded = (
-        dims["heads_padded"] != dims["heads"]
-        or dims["hidden_padded"] != dims["hidden"]
-    )
-    suffix = "_full" if padded else ""
+    suffix = "_full" if is_multi_pass_config(config) else ""
     return BASE_DIR / f"python_golden_decode_optimized{suffix}"
 
 
@@ -99,8 +118,22 @@ def generate_decode_golden_optimized(
     output_dir: Path | None = None,
     keep_existing: bool = False,
     use_real_weights: bool = True,
+    *,
+    weights_dir: str | Path | None = None,
+    kv_mode: str | None = None,
+    num_layers: int | None = None,
 ) -> Path:
-    config = load_decode_config(config_path)
+    config = dict(load_decode_config(config_path))
+    if weights_dir is not None:
+        config["weights_dir"] = str(weights_dir)
+    if kv_mode is not None:
+        config["kv_mode"] = kv_mode
+    if num_layers is not None:
+        config["num_hidden_layers"] = int(num_layers)
+    plan = derive_layout_plan(config, kv_mode=kv_mode)
+    if plan.kv_mode == "k_local" or kv_mode is not None:
+        config["kv_mode"] = plan.kv_mode
+
     if output_dir is None:
         output_dir = _default_output_dir(config)
     prepare_output_directory(output_dir, keep_existing=keep_existing)
@@ -109,31 +142,70 @@ def generate_decode_golden_optimized(
     weights = None
     kv_cache = None
     if use_real_weights:
-        try:
-            weights = load_layer_weights(0, config)
-            print("[decode-golden-opt] loaded real weights for configured size")
-        except (FileNotFoundError, ValueError) as exc:
-            print(
-                "[decode-golden-opt] WARNING: real weights for the configured size "
-                f"not available ({exc}); using deterministic synthetic weights"
-            )
-            weights = synthesize_layer_weights(config)
+        seed = int(config.get("random_seed", 0))
+        if plan.num_hidden_layers == 1:
+            try:
+                weights = load_layer_weights(0, config, weights_dir=weights_dir)
+                print("[decode-golden-opt] loaded real weights for configured size")
+            except (FileNotFoundError, ValueError) as exc:
+                print(
+                    "[decode-golden-opt] WARNING: real weights for the configured size "
+                    f"not available ({exc}); using deterministic synthetic weights"
+                )
+                weights = synthesize_layer_weights(config, seed=seed)
 
-        try:
-            kv_cache = load_kv_cache(config=config)
-            print("[decode-golden-opt] loaded KV cache from kv_cache/")
-        except (FileNotFoundError, ValueError):
-            print("[decode-golden-opt] generating KV cache (one-time prefill pass) ...")
-            kv_cache = generate_kv_cache(
-                weights=weights,
-                config=config,
-            )
-            print("[decode-golden-opt] KV cache generated and saved")
+            try:
+                kv_cache = load_kv_cache(config=config)
+                print("[decode-golden-opt] loaded KV cache from kv_cache/")
+            except (FileNotFoundError, ValueError):
+                print("[decode-golden-opt] generating KV cache (one-time prefill pass) ...")
+                kv_cache = generate_kv_cache(
+                    weights=weights,
+                    config=config,
+                    layer_idx=0,
+                    weights_dir=weights_dir,
+                )
+                print("[decode-golden-opt] KV cache generated and saved")
+        else:
+            weights_list: list[LayerWeights] = []
+            kv_list: list[KVCache] = []
+            for layer_idx in range(plan.num_hidden_layers):
+                try:
+                    lw = load_layer_weights(layer_idx, config, weights_dir=weights_dir)
+                except (FileNotFoundError, ValueError):
+                    lw = synthesize_layer_weights(config, seed=seed + layer_idx)
+                weights_list.append(lw)
+                kc_path = None
+                try:
+                    kc = load_kv_cache(kc_path, config=config) if layer_idx == 0 else None
+                except (FileNotFoundError, ValueError):
+                    kc = None
+                if kc is None:
+                    kc = generate_kv_cache(
+                        weights=lw,
+                        config=config,
+                        layer_idx=layer_idx,
+                        weights_dir=weights_dir,
+                    )
+                kv_list.append(kc)
+            weights = weights_list
+            kv_cache = kv_list
 
-    cases = build_decode_golden_cases_optimized(config, weights=weights, kv_cache=kv_cache)
+    if is_multi_pass_config(config):
+        from decode_ops_full import build_decode_golden_cases_optimized_padded
+
+        cases = build_decode_golden_cases_optimized_padded(
+            config,
+            weights=weights,
+            kv_cache=kv_cache,
+            kv_mode=plan.kv_mode,
+        )
+    else:
+        cases = build_decode_golden_cases_optimized(config, weights=weights, kv_cache=kv_cache)
 
     manifest: dict[str, object] = {
         "config": config,
+        "layout_plan": plan.to_manifest_dict(),
         "decode_step": 0,
         "variant": "optimized",
         "operator_types": [spec.name for spec in SUPPORTED_DECODE_OPERATORS],
@@ -157,23 +229,30 @@ def generate_decode_golden_optimized(
             )
         output_name = f"{case.instance_id}_out"
         output_path = save_golden_tensor(output_dir, output_name, case.output)
-        manifest_instances.append(
-            {
-                "instance_id": case.instance_id,
-                "layer_idx": idx,
-                "op_name": case.spec.name,
-                "op_id": case.spec.op_id,
-                "slice_policy": case.spec.slice_policy,
-                "hardware_json": case.spec.hardware_json,
-                "inputs": input_entries,
-                "output": {
-                    "port": "D",
-                    "path": output_path.name,
-                    "shape": list(case.output.shape),
-                    "dtype": dtype_tag(case.output.dtype),
-                },
-            }
-        )
+        instance_entry: dict[str, object] = {
+            "instance_id": case.instance_id,
+            "layer_idx": idx,
+            "op_name": case.spec.name,
+            "op_id": case.spec.op_id,
+            "slice_policy": case.spec.slice_policy,
+            "hardware_json": case.spec.hardware_json,
+            "inputs": input_entries,
+            "output": {
+                "port": "D",
+                "path": output_path.name,
+                "shape": list(case.output.shape),
+                "dtype": dtype_tag(case.output.dtype),
+            },
+        }
+        if case.layer_index is not None:
+            instance_entry["layer_id"] = case.layer_index
+        if case.pass_id is not None:
+            instance_entry["pass_id"] = case.pass_id
+        if case.kv_slot is not None:
+            instance_entry["kv_slot"] = case.kv_slot
+        if case.group_scope is not None:
+            instance_entry["group_scope"] = case.group_scope
+        manifest_instances.append(instance_entry)
         print(f"[decode-golden-opt] {case.instance_id}  ({case.spec.name})")
 
     manifest["instances"] = manifest_instances
@@ -192,6 +271,10 @@ def main() -> int:
         config_path=args.config,
         output_dir=args.output_dir,
         keep_existing=args.keep_existing,
+        use_real_weights=not args.synthetic_weights,
+        weights_dir=args.weights_dir,
+        kv_mode=args.kv_mode,
+        num_layers=args.num_layers,
     )
     return 0
 

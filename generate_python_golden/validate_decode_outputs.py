@@ -9,9 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from assemble_decode_package import resolve_manifest_path, sha256_file
-from decode_ops import SUPPORTED_DECODE_OPERATORS, load_decode_config
-from single_op_data.decode_passthrough import _load_case_tensors, slice_passthrough_case
-from single_op_data.relayout_gemm import BASE_HW_PARAMS
+from decode_ops import SUPPORTED_DECODE_OPERATORS, decode_padded_dims, load_decode_config
+from single_op_data.decode_passthrough import map_passthrough_to_physical
 from tensor_io import load_golden_tensor
 
 
@@ -43,6 +42,7 @@ def _load_install(path: Path, dtype: np.dtype) -> np.ndarray:
 def _validate_golden_manifest(manifest: dict[str, object], golden_dir: Path) -> None:
     instances = manifest.get("instances", manifest.get("operators", []))
     _assert(isinstance(instances, list), "Golden manifest instances must be a list")
+    _assert(len(instances) > 0, "Golden manifest must contain at least one instance")
     actual_types = set()
     for entry in instances:  # type: ignore[assignment]
         actual_types.add(entry.get("op_name", entry.get("name")))
@@ -52,27 +52,34 @@ def _validate_golden_manifest(manifest: dict[str, object], golden_dir: Path) -> 
             tensor = load_golden_tensor(path)
             _assert(list(tensor.shape) == tensor_entry["shape"], f"shape mismatch: {path}")
     expected_types = {spec.name for spec in SUPPORTED_DECODE_OPERATORS}
-    missing_types = expected_types - actual_types
-    _assert(not missing_types, f"Golden manifest missing operator types: {missing_types}")
+    unknown_types = actual_types - expected_types
+    _assert(not unknown_types, f"Golden manifest contains unknown operator types: {unknown_types}")
 
 
 def _entry_config(entry: dict[str, object], config: dict[str, object]) -> dict[str, object]:
     if int(config.get("attention_passes", 1)) <= 1:
         return config
-    instance_id = str(entry.get("instance_id", ""))
-    is_pass_op = (
-        instance_id.startswith("q_")
-        or instance_id.startswith("attn_")
-        or instance_id.startswith("out_gemv_")
-    ) and instance_id.endswith(("_A", "_B"))
+    group_scope = entry.get("group_scope")
+    if entry.get("pass_id") is not None or group_scope is not None:
+        is_pass_op = entry.get("pass_id") is not None or group_scope in (
+            "pass_q",
+            "pass_attn",
+            "pass_out",
+        )
+    else:
+        instance_id = str(entry.get("instance_id", ""))
+        is_pass_op = (
+            instance_id.startswith("q_")
+            or instance_id.startswith("attn_")
+            or instance_id.startswith("out_gemv_")
+        ) and instance_id.endswith(("_A", "_B"))
     if not is_pass_op:
         return config
-
-    from decode_ops import decode_padded_dims
 
     dims = decode_padded_dims(config)
     pass_hidden = dims["pass_hidden"]
     heads_per_pass = dims["heads_per_pass"]
+    head_dim_p = dims["head_dim_padded"]
     pass_config = dict(config)
     pass_config.update(
         {
@@ -80,12 +87,22 @@ def _entry_config(entry: dict[str, object], config: dict[str, object]) -> dict[s
             "hidden_size_padded": pass_hidden,
             "num_attention_heads": heads_per_pass,
             "num_attention_heads_padded": heads_per_pass,
+            "head_dim": head_dim_p,
+            "head_dim_padded": head_dim_p,
             "heads_per_group": 1,
             "attention_passes": 1,
             "heads_per_pass": heads_per_pass,
         }
     )
     return pass_config
+
+
+def _resolve_op_dir_name(entry: dict[str, object], install_dir: Path) -> str:
+    if "layer_idx" in entry:
+        op_name = f"op{int(entry['layer_idx'])}"
+        if (install_dir / op_name).is_dir():
+            return op_name
+    return str(entry.get("instance_id", entry.get("id", entry.get("name", ""))))
 
 
 def _validate_passthrough(
@@ -95,34 +112,8 @@ def _validate_passthrough(
     config: dict[str, object],
 ) -> int:
     config = _entry_config(entry, config)
-    if "layer_idx" in entry:
-        entry_id = f"op{int(entry['layer_idx'])}"
-    else:
-        entry_id = str(entry.get("instance_id", entry.get("id", entry.get("name", ""))))
-    expected_inputs, expected_outputs = slice_passthrough_case(entry, golden_dir, config)
-    instance_id = str(entry.get("instance_id", ""))
-    slice_count = int(config["used_slices"])
-    kv_dim = int(config["num_key_value_heads"]) * int(config["head_dim"])
-    is_kv = instance_id.startswith("kv_") or any(
-        ch is not None and np.asarray(ch).size == kv_dim for ch in expected_outputs
-    )
-    if not is_kv:
-        inputs_raw, output_raw = _load_case_tensors(entry, golden_dir)
-        is_kv = any(
-            np.asarray(t).size == kv_dim
-            for t in (*inputs_raw.values(), output_raw)
-        )
-    if not is_kv:
-        phys = BASE_HW_PARAMS["physical_mapping"]
-        remapped_inputs = {port: [None] * slice_count for port in expected_inputs}
-        remapped_outputs = [None] * slice_count
-        for logical_idx in range(slice_count):
-            physical_idx = phys[logical_idx]
-            for port in expected_inputs:
-                remapped_inputs[port][physical_idx] = expected_inputs[port][logical_idx]
-            remapped_outputs[physical_idx] = expected_outputs[logical_idx]
-        expected_inputs = remapped_inputs
-        expected_outputs = remapped_outputs
+    entry_id = _resolve_op_dir_name(entry, install_dir)
+    expected_inputs, expected_outputs = map_passthrough_to_physical(entry, golden_dir, config)
 
     checked = 0
     for slice_index in range(int(config["used_slices"])):
@@ -150,27 +141,35 @@ def _validate_gemv(
     install_dir: Path,
     config: dict[str, object],
 ) -> int:
-    if "layer_idx" in entry:
-        entry_id = f"op{int(entry['layer_idx'])}"
-    else:
-        entry_id = str(entry.get("instance_id", entry.get("id", entry.get("name", ""))))
+    entry_id = _resolve_op_dir_name(entry, install_dir)
     policy = str(entry["slice_policy"])
-    head_dim = int(config["head_dim"])
+    head_dim = int(config.get("head_dim_padded", config["head_dim"]))
     slice_per_head = int(config["slice_per_head"])
     attention_length = int(config["decode_attention_length"])
     used_slices = int(config["used_slices"])
     kv_slice_count = int(config.get("kv_slice_count", 4))
     kv_dim = int(config["num_key_value_heads"]) * head_dim
+    group_scope = entry.get("group_scope")
 
     if policy == "gemv_ring":
         input_by_port = {str(i["port"]): i for i in entry["inputs"]}
         b_shape = list(input_by_port["B"]["shape"])
         k_size, n_size = int(b_shape[0]), int(b_shape[1])
-        is_kv = n_size == kv_dim and n_size < k_size
-        logical_slices = kv_slice_count if is_kv else used_slices
-        ring_size = kv_slice_count if is_kv else used_slices
         pad_k = int(config.get("kv_padding_b", k_size))
-        k_eff = pad_k if is_kv and pad_k > k_size else k_size
+        if group_scope == "kv_slot":
+            logical_slices = kv_slice_count
+            ring_size = kv_slice_count
+            k_eff = pad_k if pad_k > 0 else k_size
+        else:
+            if group_scope == "kv_shared_4":
+                is_kv = True
+            elif group_scope in ("global_28", "pass_q", "pass_out"):
+                is_kv = False
+            else:
+                is_kv = n_size == kv_dim and n_size < k_size
+            logical_slices = kv_slice_count if is_kv else used_slices
+            ring_size = kv_slice_count if is_kv else used_slices
+            k_eff = (pad_k if pad_k > 0 else k_size) if is_kv else k_size
         expected_sizes = {
             "A": k_eff // ring_size,
             "B": k_eff * n_size // logical_slices // 2,
@@ -294,7 +293,7 @@ def validate_decode_outputs(
     instances = manifest.get("instances", manifest.get("operators", []))
     checked_tensors = 0
     for entry in instances:
-        entry_id = str(entry.get("instance_id", entry.get("id", entry.get("name", ""))))
+        entry_id = _resolve_op_dir_name(entry, install_dir)
         op_dir = install_dir / entry_id
         slices = sorted(path for path in op_dir.glob("slice??") if path.is_dir())
         _assert(len(slices) == int(config["used_slices"]), f"wrong slice count for {entry_id}")

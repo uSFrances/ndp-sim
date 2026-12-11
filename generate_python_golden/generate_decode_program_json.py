@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from decode_ops import decode_padded_dims, load_decode_config
+from layout_plan import LayoutPlan, derive_layout_plan, is_multi_pass_config
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -482,6 +483,452 @@ def _apply_grouped_block_diagonal_shapes(
                     op["inputs"][port]["shape"] = [1, _TWO_CHUNK, _TWO_ATTN]
 
 
+def _build_multi_pass_layout(plan: LayoutPlan) -> list[dict[str, Any]]:
+    """Build multi-pass N-layer Decode layout supporting both replicate and k_local KV."""
+
+    def _inp(shape, source="ext", dtype=None, typ=None):
+        value: dict[str, Any] = {"shape": shape}
+        if dtype:
+            value["dtype"] = dtype
+        if typ:
+            value["type"] = typ
+        value["source"] = source
+        return value
+
+    def _out(shape, dtype=None, typ=None):
+        value: dict[str, Any] = {"shape": shape}
+        if dtype:
+            value["dtype"] = dtype
+        if typ:
+            value["type"] = typ
+        return value
+
+    def _op(op_id, op_type, inputs, output):
+        return {
+            "id": op_id,
+            "type": op_type,
+            "used_slices_mask": _USL,
+            "inputs": inputs,
+            "output": output,
+        }
+
+    use_rope_xor = plan.rope_mode in ("table", "dynamic")
+    hd_sym = "head_dim_padded" if plan.head_dim_padded != plan.head_dim else "head_dim"
+    hd_slice = f"{hd_sym}//slice_per_head"
+    pass_hid = f"heads_per_pass*{hd_sym}"
+    int_sym = (
+        "intermediate_size_padded"
+        if plan.intermediate_size_padded != plan.intermediate_size
+        else "intermediate_size"
+    )
+    int_slice = f"{int_sym}//used_slices"
+    if plan.kv_mode == "k_local":
+        kv_n = hd_slice
+    else:
+        kv_n = f"num_key_value_heads*{hd_sym}//kv_slice_count"
+
+    remote_sum_a = [1, 8, "hidden_size_padded//used_slices//8"]
+    kv_remote_sum_a = [1, 8, "kv_padding_a//8"]
+
+    layout: list[dict[str, Any]] = []
+    next_id = 0
+
+    def _alloc_id() -> str:
+        nonlocal next_id
+        oid = f"op{next_id}"
+        next_id += 1
+        return oid
+
+    prev_layer_out = "ext"
+    for _layer_idx in range(plan.num_hidden_layers):
+        # 1. Shared Attention RMSNorm
+        op_attn_rsum_id = _alloc_id()
+        op_attn_dsum_id = _alloc_id()
+        op_attn_sfu_id = _alloc_id()
+        op_attn_mul_id = _alloc_id()
+        op_attn_cast_id = _alloc_id()
+        layout.extend([
+            _op(
+                op_attn_rsum_id,
+                "prefill_remote_summac_fp32MN_fp32MN",
+                {"A": _inp(remote_sum_a, prev_layer_out), "B": _inp([1, 1, 1])},
+                _out([1, 1, 8]),
+            ),
+            _op(
+                op_attn_dsum_id,
+                "decode_sum_fp32N_fp32N",
+                {"A": _inp([1, 1, 8], op_attn_rsum_id)},
+                _out([1, 1, 1]),
+            ),
+            _op(
+                op_attn_sfu_id,
+                "decode_mac_SFU_fp32N_fp32N",
+                {"A": _inp([_HID_NORM, 1, 1], op_attn_dsum_id, typ="slice0")},
+                _out([1, 1, 1]),
+            ),
+            _op(
+                op_attn_mul_id,
+                "decode_mul_fp32N_fp32_fp32N",
+                {"A": _inp([1, 1, _HID], prev_layer_out), "B": _inp([1, 1, 1], op_attn_sfu_id)},
+                _out([1, 1, _HID]),
+            ),
+            _op(
+                op_attn_cast_id,
+                "decode_mul_fp32N_fp32N_fp16N",
+                {"A": _inp([1, 1, _HID]), "B": _inp([1, 1, _HID], op_attn_mul_id)},
+                _out([1, 1, _HID], "fp16"),
+            ),
+        ])
+
+        # 2. P per-head Q passes
+        q_merge_ids: list[str] = []
+        for _pass_idx in range(plan.attention_passes):
+            q_gemv_id = _alloc_id()
+            q_add_id = _alloc_id()
+            q_cos_id = _alloc_id()
+            q_sin_id = _alloc_id()
+            q_merge_id = _alloc_id()
+            layout.extend([
+                _op(
+                    q_gemv_id,
+                    "decode_gemv_ring",
+                    {
+                        "A": _inp([_HID, 1, 1], op_attn_cast_id, "fp16"),
+                        "B": _gemv_b([_HID_FULL, 1, hd_slice]),
+                        "B'": _gemv_bp([_HID_FULL, 1, hd_slice]),
+                    },
+                    _out([1, 1, hd_slice], "fp16"),
+                ),
+                _op(
+                    q_add_id,
+                    "decode_add_fp16N_fp32N_fp32N",
+                    {"A": _inp([1, 1, hd_slice], q_gemv_id, "fp16"), "B": _inp([1, 1, hd_slice])},
+                    _out([1, 1, hd_slice]),
+                ),
+                _op(
+                    q_cos_id,
+                    "decode_mul_fp32N_fp32N_fp32N",
+                    {"A": _inp([1, 1, hd_slice], q_add_id), "B": _inp([1, 1, hd_slice])},
+                    _out([1, 1, hd_slice]),
+                ),
+                _op(
+                    q_sin_id,
+                    "decode_mul_fp32N_fp32N_fp32N",
+                    {"A": _inp([1, 1, hd_slice], q_add_id), "B": _inp([1, 1, hd_slice])},
+                    _out([1, 1, hd_slice], typ="rope_slice_xor2" if use_rope_xor else None),
+                ),
+                _op(
+                    q_merge_id,
+                    "decode_add_fp32N_fp32N_fp16N",
+                    {"A": _inp([1, 1, hd_slice], q_cos_id), "B": _inp([1, 1, hd_slice], q_sin_id)},
+                    _out([1, 1, hd_slice], "fp16"),
+                ),
+            ])
+            q_merge_ids.append(q_merge_id)
+
+        # 3. Shared KV RMSNorm (external 4-slice input at each layer boundary)
+        kv_rsum_id = _alloc_id()
+        kv_dsum_id = _alloc_id()
+        kv_sfu_id = _alloc_id()
+        kv_mul_id = _alloc_id()
+        kv_cast_id = _alloc_id()
+        layout.extend([
+            _op(
+                kv_rsum_id,
+                "prefill_remote_summac_4slice_fp32MN_fp32MN",
+                {"A": _inp(kv_remote_sum_a), "B": _inp([1, 1, 1])},
+                _out([1, 1, 8]),
+            ),
+            _op(
+                kv_dsum_id,
+                "decode_sum_fp32N_fp32N",
+                {"A": _inp([1, 1, 8], kv_rsum_id)},
+                _out([1, 1, 1]),
+            ),
+            _op(
+                kv_sfu_id,
+                "decode_mac_SFU_fp32N_fp32N",
+                {"A": _inp([_HID_NORM, 1, 1], kv_dsum_id, typ="slice0")},
+                _out([1, 1, 1]),
+            ),
+            _op(
+                kv_mul_id,
+                "decode_mul_fp32N_fp32_fp32N",
+                {"A": _inp([1, 1, _KV_PAD_A]), "B": _inp([1, 1, 1], kv_sfu_id)},
+                _out([1, 1, _KV_PAD_A]),
+            ),
+            _op(
+                kv_cast_id,
+                "decode_mul_fp32N_fp32N_fp16N",
+                {"A": _inp([1, 1, _KV_PAD_A]), "B": _inp([1, 1, _KV_PAD_A], kv_mul_id)},
+                _out([1, 1, _KV_PAD_A], "fp16"),
+            ),
+        ])
+
+        # 4. K/V projection branches (1 for replicate, k_local for k_local)
+        for _kv_branch in range(plan.kv_branch_count):
+            k_gemv_id = _alloc_id()
+            k_add_id = _alloc_id()
+            k_cos_id = _alloc_id()
+            k_sin_id = _alloc_id()
+            k_merge_id = _alloc_id()
+            v_gemv_id = _alloc_id()
+            layout.extend([
+                _op(
+                    k_gemv_id,
+                    "decode_gemv_ring",
+                    {
+                        "A": _inp([_KV_PAD_A, 1, 1], kv_cast_id, "fp16"),
+                        "B": _gemv_b([_KV_PAD_B, 1, kv_n]),
+                        "B'": _gemv_bp([_KV_PAD_B, 1, kv_n]),
+                    },
+                    _out([1, 1, kv_n], "fp16"),
+                ),
+                _op(
+                    k_add_id,
+                    "decode_add_fp16N_fp32N_fp32N",
+                    {"A": _inp([1, 1, kv_n], k_gemv_id, "fp16"), "B": _inp([1, 1, kv_n])},
+                    _out([1, 1, kv_n]),
+                ),
+                _op(
+                    k_cos_id,
+                    "decode_mul_fp32N_fp32N_fp32N",
+                    {"A": _inp([1, 1, kv_n], k_add_id), "B": _inp([1, 1, kv_n])},
+                    _out([1, 1, kv_n]),
+                ),
+                _op(
+                    k_sin_id,
+                    "decode_mul_fp32N_fp32N_fp32N",
+                    {"A": _inp([1, 1, kv_n], k_add_id), "B": _inp([1, 1, kv_n])},
+                    _out([1, 1, kv_n], typ="rope_slice_xor2" if use_rope_xor else None),
+                ),
+                _op(
+                    k_merge_id,
+                    "decode_add_fp32N_fp32N_fp16N",
+                    {"A": _inp([1, 1, kv_n], k_cos_id), "B": _inp([1, 1, kv_n], k_sin_id)},
+                    _out([1, 1, kv_n], "fp16"),
+                ),
+                _op(
+                    v_gemv_id,
+                    "decode_gemv_ring",
+                    {
+                        "A": _inp([_KV_PAD_A, 1, 1], kv_cast_id, "fp16"),
+                        "B": _gemv_b([_KV_PAD_B, 1, kv_n]),
+                        "B'": _gemv_bp([_KV_PAD_B, 1, kv_n]),
+                    },
+                    _out([1, 1, kv_n], "fp16"),
+                ),
+            ])
+            if plan.has_qkv_bias:
+                v_add_id = _alloc_id()
+                layout.append(
+                    _op(
+                        v_add_id,
+                        "decode_add_fp32N_fp16N_fp16N",
+                        {"A": _inp([1, 1, kv_n]), "B": _inp([1, 1, kv_n], v_gemv_id, "fp16")},
+                        _out([1, 1, kv_n], "fp16"),
+                    )
+                )
+
+        # 5. P attention passes
+        out_gemv_ids: list[str] = []
+        for q_src_id in q_merge_ids:
+            qkt_id = _alloc_id()
+            qkt_rsum_id = _alloc_id()
+            mac_id = _alloc_id()
+            max_id = _alloc_id()
+            sub_id = _alloc_id()
+            srec_id = _alloc_id()
+            smul_id = _alloc_id()
+            sv_id = _alloc_id()
+            out_gemv_id = _alloc_id()
+            layout.extend([
+                _op(
+                    qkt_id,
+                    "decode_gemv_local_qkt",
+                    {
+                        "A": _inp([1, 1, hd_slice], q_src_id, "fp16"),
+                        "B": _gemv_local_b([1, _ATN, hd_slice]),
+                        "B'": _gemv_local_b([1, _ATN, hd_slice]),
+                    },
+                    _out([1, 1, _ATN]),
+                ),
+                _op(
+                    qkt_rsum_id,
+                    "prefill_remote_sum_qkt_4slice_fp32MN_fp32MN",
+                    {"A": _inp([1, _ATN, 4], qkt_id), "B": _inp([1, 1, 1])},
+                    _out([1, 1, _ATN]),
+                ),
+                _op(
+                    mac_id,
+                    "decode_mac_fp32N_fp32N_fp32N",
+                    {"A": _inp([1, 1, _ATN], qkt_rsum_id, typ="slice4"), "C": _inp([1, 1, _ATN])},
+                    _out([1, 1, _ATN]),
+                ),
+                _op(
+                    max_id,
+                    "decode_max_fp32N_fp32N",
+                    {"A": _inp([1, 1, _ATN], mac_id)},
+                    _out([1, 1, 1]),
+                ),
+                _op(
+                    sub_id,
+                    "decode_sub_SFU_fp32N_fp32_fp32N",
+                    {"A": _inp([1, 1, _ATN], mac_id), "B": _inp([1, 1, 1], max_id)},
+                    _out([1, 1, _ATN]),
+                ),
+                _op(
+                    srec_id,
+                    "decode_sum_rec_fp32N_fp32N",
+                    {"A": _inp([1, 1, _ATN], sub_id)},
+                    _out([1, 1, 1]),
+                ),
+                _op(
+                    smul_id,
+                    "decode_mul_fp32N_fp32_fp16N",
+                    {"A": _inp([1, 1, _ATN], sub_id), "B": _inp([1, 1, 1], srec_id)},
+                    _out([1, 1, _ATN], "fp16"),
+                ),
+                _op(
+                    sv_id,
+                    "decode_gemv_local",
+                    {
+                        "A": _inp([1, 1, _ATN], smul_id, "fp16"),
+                        "B": _gemv_local_b([1, hd_slice, _ATN]),
+                        "B'": _gemv_local_b([1, hd_slice, _ATN]),
+                    },
+                    _out([1, 1, hd_slice], "fp16"),
+                ),
+                _op(
+                    out_gemv_id,
+                    "decode_gemv_ring",
+                    {
+                        "A": _inp([hd_slice, 1, 1], sv_id, "fp16"),
+                        "B": _gemv_b([pass_hid, 1, _HID]),
+                        "B'": _gemv_bp([pass_hid, 1, _HID]),
+                    },
+                    _out([1, 1, _HID], "fp16"),
+                ),
+            ])
+            out_gemv_ids.append(out_gemv_id)
+
+        # 6. Combine out_partials + residual
+        attn_res_id = prev_layer_out
+        for out_gemv_id in out_gemv_ids:
+            add_res_id = _alloc_id()
+            layout.append(
+                _op(
+                    add_res_id,
+                    "decode_add_fp32N_fp16N_fp32N",
+                    {"A": _inp([1, 1, _HID], attn_res_id), "B": _inp([1, 1, _HID], out_gemv_id, "fp16")},
+                    _out([1, 1, _HID]),
+                )
+            )
+            attn_res_id = add_res_id
+
+        # 7. Shared FFN
+        ffn_rsum_id = _alloc_id()
+        ffn_dsum_id = _alloc_id()
+        ffn_sfu_id = _alloc_id()
+        ffn_mul_id = _alloc_id()
+        ffn_cast_id = _alloc_id()
+        ffn_gate_id = _alloc_id()
+        ffn_up_id = _alloc_id()
+        ffn_silu_id = _alloc_id()
+        ffn_glu_id = _alloc_id()
+        ffn_down_id = _alloc_id()
+        ffn_res_id = _alloc_id()
+        layout.extend([
+            _op(
+                ffn_rsum_id,
+                "prefill_remote_summac_fp32MN_fp32MN",
+                {"A": _inp(remote_sum_a, attn_res_id), "B": _inp([1, 1, 1])},
+                _out([1, 1, 8]),
+            ),
+            _op(
+                ffn_dsum_id,
+                "decode_sum_fp32N_fp32N",
+                {"A": _inp([1, 1, 8], ffn_rsum_id)},
+                _out([1, 1, 1]),
+            ),
+            _op(
+                ffn_sfu_id,
+                "decode_mac_SFU_fp32N_fp32N",
+                {"A": _inp([_HID_NORM, 1, 1], ffn_dsum_id, typ="slice0")},
+                _out([1, 1, 1]),
+            ),
+            _op(
+                ffn_mul_id,
+                "decode_mul_fp32N_fp32_fp32N",
+                {"A": _inp([1, 1, _HID], attn_res_id), "B": _inp([1, 1, 1], ffn_sfu_id)},
+                _out([1, 1, _HID]),
+            ),
+            _op(
+                ffn_cast_id,
+                "decode_mul_fp32N_fp32N_fp16N",
+                {"A": _inp([1, 1, _HID]), "B": _inp([1, 1, _HID], ffn_mul_id)},
+                _out([1, 1, _HID], "fp16"),
+            ),
+            _op(
+                ffn_gate_id,
+                "decode_gemv_ring",
+                {
+                    "A": _inp([_HID, 1, 1], ffn_cast_id, "fp16"),
+                    "B": _gemv_b([_HID_FULL, 1, int_slice]),
+                    "B'": _gemv_bp([_HID_FULL, 1, int_slice]),
+                },
+                _out([1, 1, int_slice], "fp16"),
+            ),
+            _op(
+                ffn_up_id,
+                "decode_gemv_ring",
+                {
+                    "A": _inp([_HID, 1, 1], ffn_cast_id, "fp16"),
+                    "B": _gemv_b([_HID_FULL, 1, int_slice]),
+                    "B'": _gemv_bp([_HID_FULL, 1, int_slice]),
+                },
+                _out([1, 1, int_slice], "fp16"),
+            ),
+            _op(
+                ffn_silu_id,
+                "decode_silu_fp16N_fp32N",
+                {"A": _inp([1, 1, int_slice], ffn_gate_id, "fp16")},
+                _out([1, 1, int_slice]),
+            ),
+            _op(
+                ffn_glu_id,
+                "decode_mul_fp32N_fp16N_fp16N",
+                {
+                    "A": _inp([1, 1, int_slice], ffn_silu_id),
+                    "B": _inp([1, 1, int_slice], ffn_up_id, "fp16"),
+                },
+                _out([1, 1, int_slice], "fp16"),
+            ),
+            _op(
+                ffn_down_id,
+                "decode_gemv_ring",
+                {
+                    "A": _inp([int_slice, 1, 1], ffn_glu_id, "fp16"),
+                    "B": _gemv_b([int_sym, 1, _HID]),
+                    "B'": _gemv_bp([int_sym, 1, _HID]),
+                },
+                _out([1, 1, _HID], "fp16"),
+            ),
+            _op(
+                ffn_res_id,
+                "decode_add_fp32N_fp16N_fp32N",
+                {
+                    "A": _inp([1, 1, _HID], attn_res_id),
+                    "B": _inp([1, 1, _HID], ffn_down_id, "fp16"),
+                },
+                _out([1, 1, _HID]),
+            ),
+        ])
+        prev_layer_out = ffn_res_id
+
+    return layout
+
+
 def _build_two_pass_layout(use_rope_xor: bool = False) -> list[dict[str, Any]]:
     """58-op layout: two 7-head per-head passes + shared RMS/KV/FFN."""
 
@@ -761,10 +1208,79 @@ def _get_remap_old(dtype: str) -> list[int]:
     return _get_remap(2)
 
 
+def _prepare_config_and_plan(
+    config_path: Path,
+    *,
+    kv_mode: str | None = None,
+    num_layers: int | None = None,
+    ffn_align: int | None = None,
+) -> tuple[dict[str, Any], LayoutPlan, dict[str, Any]]:
+    config = dict(load_decode_config(config_path))
+    if kv_mode is not None:
+        config["kv_mode"] = kv_mode
+    if num_layers is not None:
+        config["num_hidden_layers"] = int(num_layers)
+    if ffn_align is not None:
+        config["ffn_align"] = int(ffn_align)
+    plan = derive_layout_plan(
+        config,
+        ffn_align=ffn_align,
+        kv_mode=kv_mode,
+    )
+    eval_config = dict(config)
+    eval_config.update(
+        {
+            "hidden_size_padded": plan.hidden_size_padded,
+            "head_dim_padded": plan.head_dim_padded,
+            "intermediate_size_padded": plan.intermediate_size_padded,
+            "heads_per_pass": plan.heads_per_pass,
+            "kv_slice_count": plan.kv_slice_count,
+            "kv_padding_a": plan.kv_padding_a,
+            "kv_padding_b": plan.kv_padding_b,
+        }
+    )
+    return config, plan, eval_config
+
+
+def _build_payload_params(
+    config: dict[str, Any],
+    plan: LayoutPlan,
+    *,
+    kv_mode: str | None = None,
+    num_layers: int | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        **config,
+        "kv_slice_count": int(config.get("kv_slice_count", plan.kv_slice_count)),
+        "kv_padding_a": int(config.get("kv_padding_a", plan.kv_padding_a)),
+        "kv_padding_b": int(config.get("kv_padding_b", plan.kv_padding_b)),
+    }
+    if plan.head_dim_padded != plan.head_dim or "head_dim_padded" in config:
+        params["head_dim_padded"] = plan.head_dim_padded
+    if plan.intermediate_size_padded != plan.intermediate_size or "intermediate_size_padded" in config:
+        params["intermediate_size_padded"] = plan.intermediate_size_padded
+    if plan.kv_mode == "k_local":
+        params["kv_mode"] = "k_local"
+        params["k_local"] = plan.k_local
+    elif kv_mode is not None or "kv_mode" in config:
+        params["kv_mode"] = plan.kv_mode
+    if num_layers is not None or "num_hidden_layers" in config:
+        params["num_hidden_layers"] = plan.num_hidden_layers
+    if "rms_norm_eps" in config:
+        params["rms_norm_eps"] = plan.rms_norm_eps
+    if "has_qkv_bias" in config:
+        params["has_qkv_bias"] = plan.has_qkv_bias
+    return params
+
+
 def generate_optimized_program_json(
     config_path: Path,
-    manifest_path: Path,
+    manifest_path: Path | None,
     output_path: Path,
+    *,
+    kv_mode: str | None = None,
+    num_layers: int | None = None,
+    ffn_align: int | None = None,
 ) -> Path:
     """Generate an optimized decode program JSON with fused operators and bank_interleave=2.
 
@@ -775,19 +1291,25 @@ def generate_optimized_program_json(
        it must also be bank_interleave=2.
     3. Add remapping arrays: fp32 → identity, fp16 → shifted.
     """
-    config = load_decode_config(config_path)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    used_slices = int(config["used_slices"])
+    config, plan, eval_config = _prepare_config_and_plan(
+        config_path,
+        kv_mode=kv_mode,
+        num_layers=num_layers,
+        ffn_align=ffn_align,
+    )
+    if manifest_path is not None and manifest_path.is_file():
+        _ = json.loads(manifest_path.read_text(encoding="utf-8"))
+    used_slices = plan.used_slices
     mask_all = "0b" + "1" * used_slices
-    use_two_pass = int(config.get("attention_passes", 1)) > 1
-    use_rope_xor = str(config.get("rope_mode", "passthrough")) == "table"
+    use_multi_pass = is_multi_pass_config(config)
+    use_rope_xor = plan.rope_mode in ("table", "dynamic")
     layout_ops = (
-        _build_two_pass_layout(use_rope_xor=use_rope_xor)
-        if use_two_pass
+        _build_multi_pass_layout(plan)
+        if use_multi_pass
         else _DECODE_LAYOUT
     )
 
-    # Step 1: Build the base operator list (same as non-optimized, no fusion)
+    # Step 1: Build the base operator list
     operators_raw: list[dict[str, Any]] = []
     for layout_op in layout_ops:
         us_mask_spec = layout_op.get("used_slices_mask", None)
@@ -837,116 +1359,96 @@ def generate_optimized_program_json(
 
         operators_raw.append(op_entry)
 
-    _apply_grouped_block_diagonal_shapes(operators_raw, config)
+    if not use_multi_pass:
+        _apply_grouped_block_diagonal_shapes(operators_raw, config)
 
-    # Step 1a: Replace summac+remote_sum with prefill_remote_summac + decode_sum.
-    #          prefill_remote_summac: 8 PEs local reduction + cross-slice sum (fused).
-    #            Input A: [1, 8, N//8] → Output: [1, 1, 8]  (8 partials)
-    #          decode_sum_fp32N_fp32N: sum the 8 partials.
-    #            Input A: [1, 1, 8] → Output: [1, 1, 1]
-    _SUMMAC_OLD = "decode_summac_fp32N_fp32N"
-    _RSUM_TYPE = "decode_remote_sum_fp32N_fp32N"
-    _REMOTE_SUMMAC_28 = "prefill_remote_summac_fp32MN_fp32MN"
-    _REMOTE_SUMMAC_4S = "prefill_remote_summac_4slice_fp32MN_fp32MN"
-    _DECODE_SUM = "decode_sum_fp32N_fp32N"
+        # Step 1a: Replace summac+remote_sum with prefill_remote_summac + decode_sum (legacy 43-op only).
+        _SUMMAC_OLD = "decode_summac_fp32N_fp32N"
+        _RSUM_TYPE = "decode_remote_sum_fp32N_fp32N"
+        _REMOTE_SUMMAC_28 = "prefill_remote_summac_fp32MN_fp32MN"
+        _REMOTE_SUMMAC_4S = "prefill_remote_summac_4slice_fp32MN_fp32MN"
+        _DECODE_SUM = "decode_sum_fp32N_fp32N"
 
-    layout_by_id = {op["id"]: op for op in _DECODE_LAYOUT}
+        rsum_is_4slice: dict[str, bool] = {}
+        for layout_op in _DECODE_LAYOUT:
+            if layout_op["type"] == _RSUM_TYPE:
+                rsum_a_shape = layout_op.get("inputs", {}).get("A", {}).get("shape", [])
+                rsum_is_4slice[layout_op["id"]] = (
+                    len(rsum_a_shape) >= 2 and rsum_a_shape[1] == _SPH
+                )
 
-    # Determine which remote_sum ops are 4-slice (M=slice_per_head) vs 28-slice
-    rsum_is_4slice: dict[str, bool] = {}
-    for layout_op in _DECODE_LAYOUT:
-        if layout_op["type"] == _RSUM_TYPE:
-            rsum_a_shape = layout_op.get("inputs", {}).get("A", {}).get("shape", [])
-            rsum_is_4slice[layout_op["id"]] = (
-                len(rsum_a_shape) >= 2 and rsum_a_shape[1] == _SPH
-            )
+        rsum_source: dict[str, str] = {}
+        for layout_op in _DECODE_LAYOUT:
+            if layout_op["type"] == _RSUM_TYPE:
+                src = layout_op.get("inputs", {}).get("A", {}).get("source", "")
+                rsum_source[layout_op["id"]] = src
 
-    # Build source map: remote_sum op_id -> its source summac op_id
-    rsum_source: dict[str, str] = {}
-    for layout_op in _DECODE_LAYOUT:
-        if layout_op["type"] == _RSUM_TYPE:
-            src = layout_op.get("inputs", {}).get("A", {}).get("source", "")
-            rsum_source[layout_op["id"]] = src
+        for op in operators_raw:
+            if op["type"] == _SUMMAC_OLD:
+                orig_n = None
+                for port, inp in op.get("inputs", {}).items():
+                    shp = list(inp.get("shape", []))
+                    if len(shp) >= 3:
+                        orig_n = shp[2]
+                if orig_n in {"hidden_size_padded//used_slices", "hidden_size//used_slices"}:
+                    n_per_pe = f"{orig_n}//8"
+                elif orig_n == "kv_padding_a":
+                    n_per_pe = "kv_padding_a//8"
+                else:
+                    n_per_pe = 1
 
-    for op in operators_raw:
-        # --- Replace decode_summac with prefill_remote_summac (fused, 8 PEs + cross-slice) ---
-        # Reshape [1,1,N] into [1, 8, N//8]: 8 PEs each reduce N//8 elements,
-        # plus cross-slice reduction built into the op.
-        #   Input A:  [1, 8, N//8]   (M=8 PEs, N//8 = data per PE)
-        #   Output:   [1, 1, 8]      (reduce N//8→1, keep M=8 partials)
-        if op["type"] == _SUMMAC_OLD:
-            # Determine N from input A's original shape
-            orig_n = None
-            for port, inp in op.get("inputs", {}).items():
-                shp = list(inp.get("shape", []))
-                if len(shp) >= 3:
-                    orig_n = shp[2]
-            if orig_n in {"hidden_size_padded//used_slices", "hidden_size//used_slices"}:
-                n_per_pe = f"{orig_n}//8"
-            elif orig_n == "kv_padding_a":
-                n_per_pe = "kv_padding_a//8"
-            else:
-                n_per_pe = 1
+                my_rsum_id = None
+                for rsum_id, src_smac in rsum_source.items():
+                    if src_smac == op["id"]:
+                        my_rsum_id = rsum_id
+                        break
+                is_4slice = rsum_is_4slice.get(my_rsum_id, False) if my_rsum_id else False
 
-            # Check if the corresponding remote_sum is 4-slice
-            my_rsum_id = None
-            for rsum_id, src_smac in rsum_source.items():
-                if src_smac == op["id"]:
-                    my_rsum_id = rsum_id
-                    break
-            is_4slice = rsum_is_4slice.get(my_rsum_id, False) if my_rsum_id else False
-
-            op["type"] = _REMOTE_SUMMAC_4S if is_4slice else _REMOTE_SUMMAC_28
-            op["used_slices"] = mask_all
-            for port, inp in op.get("inputs", {}).items():
-                inp["shape"] = [1, 8, n_per_pe]
-                inp["bank_interleave"] = 2
-                inp["remapping"] = list(_REMAP_ILV2)
-            # Add input B: [1,1,1] scalar, external
-            op["inputs"]["B"] = {
-                "bank_interleave": 2,
-                "shape": [1, 1, 1],
-                "remapping": None,
-                "source": {"type": "external"},
-            }
-            op["output"]["shape"] = [1, 1, 8]
-            op["output"]["bank_interleave"] = 2
-            op["output"]["remapping"] = list(_REMAP_ILV2)
-
-        # --- Replace decode_remote_sum with decode_sum (sum 8 partials) ---
-        #   Input A:  [1, 1, 8]   (M=1, N=8 local reduction dim)
-        #   Output:   [1, 1, 1]   (reduce N=8→1)
-        if op["type"] == _RSUM_TYPE:
-            src_smac = rsum_source.get(op["id"], "")
-            op["type"] = _DECODE_SUM
-            op["used_slices"] = mask_all
-            op["inputs"] = {
-                "A": {
+                op["type"] = _REMOTE_SUMMAC_4S if is_4slice else _REMOTE_SUMMAC_28
+                op["used_slices"] = mask_all
+                for port, inp in op.get("inputs", {}).items():
+                    inp["shape"] = [1, 8, n_per_pe]
+                    inp["bank_interleave"] = 2
+                    inp["remapping"] = list(_REMAP_ILV2)
+                op["inputs"]["B"] = {
                     "bank_interleave": 2,
-                    "shape": [1, 1, 8],
-                    "remapping": list(_REMAP_ILV2),
-                    "source": src_smac,
-                },
-            }
-            op["output"] = {
-                "shape": [1, 1, 1],
-                "bank_interleave": 2,
-                "remapping": list(_REMAP_ILV2),
-            }
+                    "shape": [1, 1, 1],
+                    "remapping": None,
+                    "source": {"type": "external"},
+                }
+                op["output"]["shape"] = [1, 1, 8]
+                op["output"]["bank_interleave"] = 2
+                op["output"]["remapping"] = list(_REMAP_ILV2)
 
-    # Step 1c: Force op13 (decode_mul_fp32N_fp32_fp32N for KV norm scale)
-    #          output to bank_interleave=2, and propagate to downstream
-    #          op14 input B which reads op13's output.
+            if op["type"] == _RSUM_TYPE:
+                src_smac = rsum_source.get(op["id"], "")
+                op["type"] = _DECODE_SUM
+                op["used_slices"] = mask_all
+                op["inputs"] = {
+                    "A": {
+                        "bank_interleave": 2,
+                        "shape": [1, 1, 8],
+                        "remapping": list(_REMAP_ILV2),
+                        "source": src_smac,
+                    },
+                }
+                op["output"] = {
+                    "shape": [1, 1, 1],
+                    "bank_interleave": 2,
+                    "remapping": list(_REMAP_ILV2),
+                }
+
+    # Step 1c: Force decode_mul_fp32N_fp32_fp32N (non-scalar output, KV norm scale)
+    #          output to bank_interleave=2, and propagate to downstream consumers.
     _MUL_SCALE_TYPE = "decode_mul_fp32N_fp32_fp32N"
     for op in operators_raw:
         if op["type"] == _MUL_SCALE_TYPE:
             out = op.get("output", {})
             out_shp = out.get("shape", [])
-            out_size = _estimate_size(out_shp, out.get("dtype", "fp32"), config)
-            if out_size > 4:  # only for non-scalar outputs (KV norm, not attn norm)
+            out_size = _estimate_size(out_shp, out.get("dtype", "fp32"), eval_config)
+            if out_size > 4:
                 out["bank_interleave"] = 2
                 op_id = op["id"]
-                # Propagate to downstream inputs reading this output
                 for other in operators_raw:
                     for port, inp in other.get("inputs", {}).items():
                         if inp.get("source") == op_id:
@@ -959,6 +1461,7 @@ def generate_optimized_program_json(
         "decode_gemv_local",
         "decode_gemv_local_qkt",
     }
+    op_lookup = {op["id"]: op for op in operators_raw}
     for op in operators_raw:
         if op["type"] in _GEMV_TYPES:
             if "A" in op.get("inputs", {}):
@@ -966,164 +1469,112 @@ def generate_optimized_program_json(
                 a["bank_interleave"] = 2
                 if a.get("remapping") is None:
                     a["remapping"] = list(_REMAP_ILV2)
-                # Forward-propagate: source output must also be bi=2
                 src = a.get("source")
-                if isinstance(src, str):
-                    for src_op in operators_raw:
-                        if src_op["id"] == src:
-                            src_out = src_op.get("output", {})
-                            src_out["bank_interleave"] = 2
-                            if src_out.get("remapping") is None:
-                                sdt = src_out.get("dtype", "fp16")
-                                src_out["remapping"] = list(_REMAP_ILV2)
-                            break
+                if isinstance(src, str) and src in op_lookup:
+                    src_out = op_lookup[src].get("output", {})
+                    src_out["bank_interleave"] = 2
+                    if src_out.get("remapping") is None:
+                        src_out["remapping"] = list(_REMAP_ILV2)
             out = op.get("output", {})
             out["bank_interleave"] = 2
             if out.get("remapping") is None:
-                dt = out.get("dtype", "fp16")
                 out["remapping"] = list(_REMAP_ILV2)
 
-    # Step 1b: Split decode_gemv_local_qkt into 4 sub-ops by cutting the
-    #          B/B' M dimension (decode_attention_length) into 4 equal parts.
-    #          Each sub-op runs on ALL 28 slices but computes only 1/4 of the
-    #          attention_length.  The 4 partial outputs are then summed by a
-    #          prefill_remote_sum_qkt_fp32MN_fp32MN op.
-    _QKT_OP_TYPE = "decode_gemv_local_qkt"
-    _RSUM_QKT_OLD_TYPE = "prefill_remote_sum_4slice_fp32MN_fp32MN"
-    _RSUM_QKT_NEW_TYPE = "prefill_remote_sum_qkt_4slice_fp32MN_fp32MN"
-    qkt_idx = None
-    rsum_qkt_idx = None
-    for i, op in enumerate(operators_raw):
-        if op["type"] == _QKT_OP_TYPE and qkt_idx is None:
-            qkt_idx = i
-        if op["type"] == _RSUM_QKT_OLD_TYPE and rsum_qkt_idx is None:
-            rsum_qkt_idx = i
-    if qkt_idx is not None and rsum_qkt_idx is not None:
-        qkt_op = operators_raw[qkt_idx]
-        rsum_op = operators_raw[rsum_qkt_idx]
-        # Keep op22 as the original single decode_gemv_local_qkt (NO 4-way split).
-        # op26 stays as prefill_remote_sum_qkt_4slice_fp32MN_fp32MN.
-        # Its input A golden is a decode_attention_length-sized gemv output
-        # plus 3 zero-padded decode_attention_length-sized chunks, total
-        # size [decode_attention_length, 4].
-
-        # op23: prefill_remote_sum_qkt_4slice_fp32MN_fp32MN
-        # Input A: [1, heads_per_group*decode_attention_length, 4]
-        # Input B: [1, 1, 1], external placeholder
-        # Output: [1, 1, heads_per_group*decode_attention_length]
-        new_rsum: dict[str, Any] = {
-            "id": rsum_op["id"],
-            "type": _RSUM_QKT_NEW_TYPE,
-            "used_slices": mask_all,
-            "inputs": {
-                "A": {
+    if not use_multi_pass:
+        # Legacy QKT replacement (43-op single-pass only)
+        _QKT_OP_TYPE = "decode_gemv_local_qkt"
+        _RSUM_QKT_OLD_TYPE = "prefill_remote_sum_4slice_fp32MN_fp32MN"
+        _RSUM_QKT_NEW_TYPE = "prefill_remote_sum_qkt_4slice_fp32MN_fp32MN"
+        qkt_idx = None
+        rsum_qkt_idx = None
+        for i, op in enumerate(operators_raw):
+            if op["type"] == _QKT_OP_TYPE and qkt_idx is None:
+                qkt_idx = i
+            if op["type"] == _RSUM_QKT_OLD_TYPE and rsum_qkt_idx is None:
+                rsum_qkt_idx = i
+        if qkt_idx is not None and rsum_qkt_idx is not None:
+            qkt_op = operators_raw[qkt_idx]
+            rsum_op = operators_raw[rsum_qkt_idx]
+            new_rsum: dict[str, Any] = {
+                "id": rsum_op["id"],
+                "type": _RSUM_QKT_NEW_TYPE,
+                "used_slices": mask_all,
+                "inputs": {
+                    "A": {
+                        "bank_interleave": 2,
+                        "shape": [
+                            1,
+                            "heads_per_group*decode_attention_length",
+                            4,
+                        ],
+                        "remapping": list(_REMAP_ILV2),
+                        "source": qkt_op["id"],
+                    },
+                    "B": {
+                        "bank_interleave": 2,
+                        "shape": [1, 1, 1],
+                        "remapping": None,
+                        "source": {"type": "external"},
+                    },
+                },
+                "output": {
+                    "shape": rsum_op.get(
+                        "output",
+                        {},
+                    ).get("shape", [1, 1, "heads_per_group*decode_attention_length"]),
                     "bank_interleave": 2,
-                    "shape": [
-                        1,
-                        "heads_per_group*decode_attention_length",
-                        4,
-                    ],
                     "remapping": list(_REMAP_ILV2),
-                    "source": qkt_op["id"],
                 },
-                "B": {
-                    "bank_interleave": 2,
-                    "shape": [1, 1, 1],
-                    "remapping": None,
-                    "source": {"type": "external"},
-                },
-            },
-            "output": {
-                "shape": rsum_op.get(
-                    "output",
-                    {},
-                ).get("shape", [1, 1, "heads_per_group*decode_attention_length"]),
-                "bank_interleave": 2,
-                "remapping": list(_REMAP_ILV2),
-            },
-        }
-
-        # Replace old rsum op in place; keep qkt op (op22) untouched
-        operators_raw[rsum_qkt_idx] = new_rsum
+            }
+            operators_raw[rsum_qkt_idx] = new_rsum
 
     # Step 2: Bank interleave assignment with consistency propagation
-    # Map: op_id -> {"input": {port: ilv}, "output": ilv}
     interleave_map: dict[str, dict[str, Any]] = {}
     for op in operators_raw:
         interleave_map[op["id"]] = {"input": {}, "output": 1}
 
-    # Build producer map: op_id -> which op's output feeds it
-    # output_ilv[op_id] = bank_interleave of that op's output
     output_ilv: dict[str, int] = {}
-
-    # First pass: propagate output bank_interleave to downstream inputs
     for op in operators_raw:
-        op_id = op["id"]
-        # Determine output interleave
-        out_bi = op.get("output", {}).get("bank_interleave", 1)
-        # If output already has bank_interleave set (e.g. GEMV B/B' have ilv=2),
-        # keep it. Otherwise default to 1.
-        output_ilv[op_id] = out_bi
+        output_ilv[op["id"]] = op.get("output", {}).get("bank_interleave", 1)
 
-    # Propagate: if an input reads from an op whose output is ilv=2, the input must be ilv=2
     for op in operators_raw:
         op_id = op["id"]
         for port, inp in op.get("inputs", {}).items():
             src = inp.get("source")
-            src_op_id = None
-            if isinstance(src, str):
-                src_op_id = src
-            if src_op_id and src_op_id in output_ilv and output_ilv[src_op_id] == 2:
+            if isinstance(src, str) and src in output_ilv and output_ilv[src] == 2:
                 inp["bank_interleave"] = 2
                 interleave_map[op_id]["input"][port] = 2
 
-    # Second pass: for each op, pick the largest input/output to set bank_interleave=2
-    # Rule: if op has 3 inputs, set 2 to ilv=1 and 1 to ilv=2 (the largest)
-    #       if op has 2 inputs, set the larger one to ilv=2 if neither is already ilv=2
-    #       output gets ilv=2 only if it's the largest and not constrained by propagation
     for op in operators_raw:
         op_id = op["id"]
         inputs = op.get("inputs", {})
         output = op.get("output", {})
 
-        # Gather all tensors with their sizes
-        tensors: list[tuple[str, str, int, str]] = []  # (kind, port, size, dtype)
+        tensors: list[tuple[str, str, int, str]] = []
         for port, inp in inputs.items():
             dtype = inp.get("dtype", "fp32")
-            size = _estimate_size(inp.get("shape", []), dtype, config)
-            # Skip broadcast inputs: if the source output is a scalar but
-            # this input is larger, the data is broadcast, not the same
-            # tensor, so bank_interleave shouldn't be set on it.
+            size = _estimate_size(inp.get("shape", []), dtype, eval_config)
             src = inp.get("source")
-            if isinstance(src, str):
-                # Check against source op's output size for broadcast detection
-                src_op_entry = None
-                for src_op in operators_raw:
-                    if src_op["id"] == src:
-                        src_op_entry = src_op
-                        break
-                if src_op_entry is not None:
-                    src_out_size = _estimate_size(
-                        src_op_entry.get("output", {}).get("shape", []),
-                        src_op_entry.get("output", {}).get("dtype", "fp32"),
-                        config,
-                    )
-                    if src_out_size <= 4 and size > 4:
-                        continue
+            if isinstance(src, str) and src in op_lookup:
+                src_op_entry = op_lookup[src]
+                src_out_size = _estimate_size(
+                    src_op_entry.get("output", {}).get("shape", []),
+                    src_op_entry.get("output", {}).get("dtype", "fp32"),
+                    eval_config,
+                )
+                if src_out_size <= 4 and size > 4:
+                    continue
             tensors.append(("input", port, size, dtype))
         out_dtype = output.get("dtype", "fp32")
-        out_size = _estimate_size(output.get("shape", []), out_dtype, config)
+        out_size = _estimate_size(output.get("shape", []), out_dtype, eval_config)
         tensors.append(("output", "", out_size, out_dtype))
 
-        # Find which tensors already have ilv=2 (from propagation)
         already_ilv2: set[str] = set()
         for port, inp in inputs.items():
             if inp.get("bank_interleave", 1) == 2:
                 already_ilv2.add(f"input:{port}")
 
-        # If no tensor is already ilv=2, pick the largest non-scalar tensor
         if not already_ilv2 and tensors:
-            # Exclude scalar tensors (size <= 4 bytes, e.g. [1,1,1])
             non_scalar = [t for t in tensors if t[2] > 4]
             if non_scalar:
                 largest = max(non_scalar, key=lambda t: t[2])
@@ -1131,7 +1582,6 @@ def generate_optimized_program_json(
                 if kind == "input":
                     inputs[port]["bank_interleave"] = 2
                     interleave_map[op_id]["input"][port] = 2
-                    # Forward-propagate: source output must also be bi=2
                     src = inputs[port].get("source")
                     if isinstance(src, str) and src in output_ilv:
                         output_ilv[src] = 2
@@ -1139,84 +1589,87 @@ def generate_optimized_program_json(
                     output["bank_interleave"] = 2
                     output_ilv[op_id] = 2
 
-    # Step 3: Set remapping on ALL bank_interleave=2 tensors.
-    #         remapping depends on bank_interleave value, not dtype.
-    #         Skip scalar tensors (shape [1,1,1]) — they keep remapping=null.
+    # Step 3: Set remapping on ALL bank_interleave=2 non-scalar tensors.
     for op in operators_raw:
         for port, inp in op.get("inputs", {}).items():
             bi = inp.get("bank_interleave", 1)
             if bi >= 2:
                 shp = inp.get("shape", [])
-                size = _estimate_size(shp, inp.get("dtype", "fp32"), config)
+                size = _estimate_size(shp, inp.get("dtype", "fp32"), eval_config)
                 if size <= 4:
-                    continue  # scalar — keep remapping=null
+                    continue
                 inp["remapping"] = _get_remap(bi)
         out = op.get("output", {})
         bi = out.get("bank_interleave", 1)
         if bi >= 2:
             shp = out.get("shape", [])
-            size = _estimate_size(shp, out.get("dtype", "fp32"), config)
+            size = _estimate_size(shp, out.get("dtype", "fp32"), eval_config)
             if size <= 4:
-                continue  # scalar — keep remapping=null
+                continue
             out["remapping"] = _get_remap(bi)
 
-    # Step 4: Re-propagate output ilv=2 to downstream inputs (after step 2 may have changed outputs)
-    for op in operators_raw:
-        for port, inp in op.get("inputs", {}).items():
-            src = inp.get("source")
-            src_op_id = None
-            if isinstance(src, str):
-                src_op_id = src
-            if src_op_id and src_op_id in output_ilv and output_ilv[src_op_id] == 2:
-                inp["bank_interleave"] = 2
-                bi = inp.get("bank_interleave", 1)
-                if "remapping" not in inp or inp.get("remapping") is None:
-                    inp["remapping"] = _get_remap(bi)
-
-    # Step 5: Sync output_ilv back to each producer's output dict
-    for op in operators_raw:
-        op_id = op["id"]
-        if op_id in output_ilv:
-            out = op.get("output", {})
-            if output_ilv[op_id] == 2:
-                out["bank_interleave"] = 2
-                bi = out.get("bank_interleave", 1)
-                if "remapping" not in out or out.get("remapping") is None:
-                    out["remapping"] = _get_remap(bi)
-
-    # Step 5b: Force bank_interleave=2 (with remapping) for op15/op20 (K/V
-    #          gemv_ring) A and D, and synchronize all related tensors.
-    #          Must run AFTER all automatic bi=2 assignment steps (2/3/4/5)
-    #          so the override is not overwritten.
-    #   op14.D (source of op15/op20.A) → bi=2, remapping
-    #   op15.A, op15.D → bi=2, remapping
-    #   op16.A (reads op15.D) → bi=2, remapping
-    #   op20.A, op20.D → bi=2, remapping
-    #   op21.B (reads op20.D) → bi=2, remapping
-    _KV_GEMV_IDS = {"op15", "op20"}
-    _KV_PRODUCER_IDS = {"op14", "op15", "op20"}
-    _KV_CONSUMER_MAP = {"op15": "A", "op20": "A", "op16": "A", "op21": "B"}
-    _KV_SRC_MAP = {"op16": "op15", "op21": "op20"}
-    for op in ([] if use_two_pass else operators_raw):
-        oid = op["id"]
-        # Force producer outputs (op14.D, op15.D, op20.D)
-        if oid in _KV_PRODUCER_IDS:
-            out = op.get("output", {})
-            out["bank_interleave"] = 2
-            out["remapping"] = _get_remap(2)
-        # Force consumer inputs
-        if oid in _KV_CONSUMER_MAP:
-            port = _KV_CONSUMER_MAP[oid]
-            expected_src = _KV_SRC_MAP.get(oid)
-            inp = op.get("inputs", {}).get(port)
-            if inp is not None:
+    # Step 4 & 5: Fixed-point bank_interleave consistency propagation across DAG edges.
+    changed = True
+    while changed:
+        changed = False
+        for op in operators_raw:
+            op_id = op["id"]
+            if output_ilv.get(op_id) == 2:
+                out = op.get("output", {})
+                if out.get("bank_interleave", 1) != 2:
+                    out["bank_interleave"] = 2
+                    changed = True
+                out_size = _estimate_size(
+                    out.get("shape", []), out.get("dtype", "fp32"), eval_config
+                )
+                if out_size > 4 and out.get("remapping") is None:
+                    out["remapping"] = _get_remap(out.get("bank_interleave", 2))
+                    changed = True
+            for port, inp in op.get("inputs", {}).items():
                 src = inp.get("source")
-                if expected_src is None or src == expected_src:
+                if not isinstance(src, str) or output_ilv.get(src) != 2:
+                    continue
+                src_op = op_lookup.get(src)
+                if src_op is None:
+                    continue
+                src_out = src_op.get("output", {})
+                src_out_size = _estimate_size(
+                    src_out.get("shape", []), src_out.get("dtype", "fp32"), eval_config
+                )
+                inp_size = _estimate_size(
+                    inp.get("shape", []), inp.get("dtype", "fp32"), eval_config
+                )
+                if src_out_size <= 4 and inp_size > 4:
+                    continue
+                if inp.get("bank_interleave", 1) != 2:
                     inp["bank_interleave"] = 2
-                    inp["remapping"] = _get_remap(2)
-        # Keep output_ilv in sync so no later step reverts these producers
-        if oid in _KV_PRODUCER_IDS and oid in output_ilv:
-            output_ilv[oid] = 2
+                    changed = True
+                if inp_size > 4 and inp.get("remapping") is None:
+                    inp["remapping"] = _get_remap(inp.get("bank_interleave", 2))
+                    changed = True
+
+    if not use_multi_pass:
+        # Step 5b: Legacy 43-op KV bank_interleave=2 override.
+        _KV_PRODUCER_IDS = {"op14", "op15", "op20"}
+        _KV_CONSUMER_MAP = {"op15": "A", "op20": "A", "op16": "A", "op21": "B"}
+        _KV_SRC_MAP = {"op16": "op15", "op21": "op20"}
+        for op in operators_raw:
+            oid = op["id"]
+            if oid in _KV_PRODUCER_IDS:
+                out = op.get("output", {})
+                out["bank_interleave"] = 2
+                out["remapping"] = _get_remap(2)
+            if oid in _KV_CONSUMER_MAP:
+                port = _KV_CONSUMER_MAP[oid]
+                expected_src = _KV_SRC_MAP.get(oid)
+                inp = op.get("inputs", {}).get(port)
+                if inp is not None:
+                    src = inp.get("source")
+                    if expected_src is None or src == expected_src:
+                        inp["bank_interleave"] = 2
+                        inp["remapping"] = _get_remap(2)
+            if oid in _KV_PRODUCER_IDS and oid in output_ilv:
+                output_ilv[oid] = 2
 
     # Step 6: Renumber operators sequentially (op0, op1, op2, ...) and
     #         remap all source references to the new IDs.
@@ -1232,18 +1685,7 @@ def generate_optimized_program_json(
                 inp["source"] = old_to_new[src]
 
     payload: dict[str, Any] = {
-        "params": {
-            **config,
-            "kv_slice_count": int(config.get("kv_slice_count", 4)),
-            "kv_padding_a": int(config.get("kv_padding_a", config.get("kv_padding", 256))),
-            "kv_padding_b": int(
-                config.get(
-                    "kv_padding_b",
-                    int(config.get("kv_padding", 256))
-                    * int(config.get("kv_slice_count", 4)),
-                )
-            ),
-        },
+        "params": _build_payload_params(config, plan, kv_mode=kv_mode, num_layers=num_layers),
         "used_slices": used_slices,
         "operators": operators_raw,
     }
@@ -1259,24 +1701,32 @@ def generate_optimized_program_json(
 
 def generate_program_json(
     config_path: Path,
-    manifest_path: Path,
+    manifest_path: Path | None,
     output_path: Path,
+    *,
+    kv_mode: str | None = None,
+    num_layers: int | None = None,
+    ffn_align: int | None = None,
 ) -> Path:
-    config = load_decode_config(config_path)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    used_slices = int(config["used_slices"])
+    config, plan, _ = _prepare_config_and_plan(
+        config_path,
+        kv_mode=kv_mode,
+        num_layers=num_layers,
+        ffn_align=ffn_align,
+    )
+    if manifest_path is not None and manifest_path.is_file():
+        _ = json.loads(manifest_path.read_text(encoding="utf-8"))
+    used_slices = plan.used_slices
     mask_all = "0b" + "1" * used_slices
-    use_two_pass = int(config.get("attention_passes", 1)) > 1
-    use_rope_xor = str(config.get("rope_mode", "passthrough")) == "table"
+    use_multi_pass = is_multi_pass_config(config)
     layout_ops = (
-        _build_two_pass_layout(use_rope_xor=use_rope_xor)
-        if use_two_pass
+        _build_multi_pass_layout(plan)
+        if use_multi_pass
         else _DECODE_LAYOUT
     )
 
     operators: list[dict[str, Any]] = []
     for layout_op in layout_ops:
-        # Resolve used_slices mask
         us_mask_spec = layout_op.get("used_slices_mask", None)
         if us_mask_spec is None or us_mask_spec == _USL:
             us_mask = mask_all
@@ -1293,7 +1743,6 @@ def generate_program_json(
             "output": {},
         }
 
-        # ---- Inputs --------------------------------------------------------
         for port, inp_spec in layout_op.get("inputs", {}).items():
             inp: dict[str, Any] = {
                 "shape": inp_spec["shape"],
@@ -1303,7 +1752,7 @@ def generate_program_json(
             if dtype == "fp16":
                 inp["dtype"] = "fp16"
             elif dtype == "fp32" or dtype == "f32":
-                pass  # fp32 is implicit, no dtype field
+                pass
             elif dtype:
                 inp["dtype"] = dtype
             if inp_spec.get("remapping") is not None:
@@ -1313,7 +1762,6 @@ def generate_program_json(
             inp["source"] = _resolve_source(inp_spec["source"])
             op_entry["inputs"][port] = inp
 
-        # ---- Output --------------------------------------------------------
         out_spec = layout_op.get("output", {})
         op_entry["output"]["shape"] = out_spec.get("shape", [])
         if out_spec.get("dtype") == "fp16":
@@ -1324,21 +1772,11 @@ def generate_program_json(
 
         operators.append(op_entry)
 
-    _apply_grouped_block_diagonal_shapes(operators, config)
+    if not use_multi_pass:
+        _apply_grouped_block_diagonal_shapes(operators, config)
 
     payload: dict[str, Any] = {
-        "params": {
-            **config,
-            "kv_slice_count": int(config.get("kv_slice_count", 4)),
-            "kv_padding_a": int(config.get("kv_padding_a", config.get("kv_padding", 256))),
-            "kv_padding_b": int(
-                config.get(
-                    "kv_padding_b",
-                    int(config.get("kv_padding", 256))
-                    * int(config.get("kv_slice_count", 4)),
-                )
-            ),
-        },
+        "params": _build_payload_params(config, plan, kv_mode=kv_mode, num_layers=num_layers),
         "used_slices": used_slices,
         "operators": operators,
     }
@@ -1360,7 +1798,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=BASE_DIR / "python_golden_decode" / "manifest.json",
+        default=None,
+        help="Optional golden manifest path (unused in layout-driven generation).",
     )
     parser.add_argument(
         "--output",
@@ -1385,27 +1824,57 @@ def parse_args() -> argparse.Namespace:
             "model_execplan/examples/layer0_decode_optimized[_full].json."
         ),
     )
+    parser.add_argument(
+        "--kv-mode",
+        choices=("replicate", "k_local", "auto"),
+        default=None,
+        help="KV projection/cache mode override ('replicate' | 'k_local' | 'auto').",
+    )
+    parser.add_argument(
+        "--num-layers",
+        type=int,
+        default=None,
+        help="Override number of decoder layers to chain in the program JSON.",
+    )
+    parser.add_argument(
+        "--ffn-align",
+        type=int,
+        default=None,
+        help="FFN intermediate_size alignment (default 896, opt-in 448).",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    config = load_decode_config(args.config)
-    dims = decode_padded_dims(config)
-    padded = (
-        dims["heads_padded"] != dims["heads"]
-        or dims["hidden_padded"] != dims["hidden"]
+    config, _, _ = _prepare_config_and_plan(
+        args.config,
+        kv_mode=args.kv_mode,
+        num_layers=args.num_layers,
+        ffn_align=args.ffn_align,
     )
-    suffix = "_full" if padded else ""
+    suffix = "_full" if is_multi_pass_config(config) else ""
     examples = BASE_DIR / "model_execplan" / "examples"
     output = args.output or examples / f"layer0_decode{suffix}.json"
     optimized_output = (
         args.optimized_output or examples / f"layer0_decode_optimized{suffix}.json"
     )
-    generate_program_json(args.config, args.manifest, output)
+    generate_program_json(
+        args.config,
+        args.manifest,
+        output,
+        kv_mode=args.kv_mode,
+        num_layers=args.num_layers,
+        ffn_align=args.ffn_align,
+    )
     if args.optimized:
         generate_optimized_program_json(
-            args.config, args.manifest, optimized_output
+            args.config,
+            args.manifest,
+            optimized_output,
+            kv_mode=args.kv_mode,
+            num_layers=args.num_layers,
+            ffn_align=args.ffn_align,
         )
     return 0
 

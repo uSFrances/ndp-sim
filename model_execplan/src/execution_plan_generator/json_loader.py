@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -29,47 +30,54 @@ def load_execution_plan_json(file_path: str | Path) -> ExecutionPlanInput:
         raise JsonFormatError("Top-level JSON must be an object.")
 
     params = _parse_params(raw)
+    rms_norm_eps = _parse_rms_norm_eps(raw)
     used_slices = _parse_used_slices(raw)
     operators = _parse_operators(_pick(raw, "operators", "ops", "算子列表"), used_slices, params)
     if not operators:
         raise JsonFormatError("No operators found in JSON.")
 
-    return ExecutionPlanInput(used_slices=used_slices, operators=operators)
+    return ExecutionPlanInput(
+        used_slices=used_slices,
+        operators=operators,
+        rms_norm_eps=rms_norm_eps,
+    )
 
 
 def execution_plan_to_dict(plan: ExecutionPlanInput) -> dict[str, Any]:
-    return {
-        "used_slices": _format_slice_mask(plan.used_slices),
-        "operators": [
-            {
-                "id": op.op_id,
-                "type": op.op_type,
-                "used_slices": _format_slice_mask(op.used_slices),
-                "inputs": {
-                    name: {
-                        "shape": list(spec.shape),
-                        "dtype": spec.dtype,
-                        "remapping": list(spec.remapping) if spec.remapping is not None else None,
-                        "type": spec.special_type,
-                        "write_reg_hint": spec.write_reg_hint,
-                        "source": {
-                            "type": spec.source.source_type.value if spec.source else None,
-                            "operator_id": spec.source.operator_id if spec.source else None,
-                        },
-                    }
-                    for name, spec in op.inputs.items()
-                },
-                "output": {
-                    "shape": list(op.output.shape),
-                    "dtype": op.output.dtype,
-                    "remapping": list(op.output.remapping) if op.output.remapping is not None else None,
-                    "type": op.output.special_type,
-                    "write_reg_hint": op.output.write_reg_hint,
-                },
-            }
-            for op in plan.operators
-        ],
-    }
+    result: dict[str, Any] = {}
+    if plan.rms_norm_eps is not None:
+        result["params"] = {"rms_norm_eps": plan.rms_norm_eps}
+    result["used_slices"] = _format_slice_mask(plan.used_slices)
+    result["operators"] = [
+        {
+            "id": op.op_id,
+            "type": op.op_type,
+            "used_slices": _format_slice_mask(op.used_slices),
+            "inputs": {
+                name: {
+                    "shape": list(spec.shape),
+                    "dtype": spec.dtype,
+                    "remapping": list(spec.remapping) if spec.remapping is not None else None,
+                    "type": spec.special_type,
+                    "write_reg_hint": spec.write_reg_hint,
+                    "source": {
+                        "type": spec.source.source_type.value if spec.source else None,
+                        "operator_id": spec.source.operator_id if spec.source else None,
+                    },
+                }
+                for name, spec in op.inputs.items()
+            },
+            "output": {
+                "shape": list(op.output.shape),
+                "dtype": op.output.dtype,
+                "remapping": list(op.output.remapping) if op.output.remapping is not None else None,
+                "type": op.output.special_type,
+                "write_reg_hint": op.output.write_reg_hint,
+            },
+        }
+        for op in plan.operators
+    ]
+    return result
 
 
 def _parse_used_slices(raw: dict[str, Any]) -> int:
@@ -345,6 +353,20 @@ def _parse_params(raw: dict[str, Any]) -> dict[str, int]:
         # Keep params permissive: non-numeric entries like target_op are ignored
         # by shape expression evaluation instead of failing the whole JSON load.
     return params
+
+
+def _parse_rms_norm_eps(raw: dict[str, Any]) -> float | None:
+    raw_params = _pick(raw, "params", "常量", "参数")
+    if raw_params is None:
+        return None
+    if not isinstance(raw_params, dict):
+        raise JsonFormatError("params must be an object.")
+    val = raw_params.get("rms_norm_eps")
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0.0:
+        raise JsonFormatError("params.rms_norm_eps must be a finite non-negative number.")
+    return float(val)
 
 
 def _eval_shape_expression(expr: str, params: dict[str, int], field_name: str) -> int:

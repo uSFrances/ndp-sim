@@ -44,10 +44,23 @@ from execution_plan_generator.register_mapping import (  # noqa: E402
 )
 
 
+def _load_fullsize_decode_config() -> dict[str, int | str]:
+    full_cfg = GP_ROOT / "config_full.json"
+    if full_cfg.is_file():
+        return load_decode_config(full_cfg)
+    raw = json.loads((GP_ROOT / "config.json").read_text(encoding="utf-8"))
+    raw["sequence_length"] = 32
+    raw["kv_cache_initial_length"] = 32
+    with tempfile.TemporaryDirectory(dir=GP_ROOT) as tmp:
+        tmp_cfg = Path(tmp) / "config_full.json"
+        tmp_cfg.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+        return load_decode_config(tmp_cfg)
+
+
 class DecodeGoldenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.config = load_decode_config(GP_ROOT / "config.json")
+        cls.config = _load_fullsize_decode_config()
         cls.cases = build_decode_golden_cases_optimized(cls.config)
         cls.by_instance = {c.instance_id: c for c in cls.cases}
 
@@ -165,7 +178,7 @@ class TensorIoTests(unittest.TestCase):
 class ExecplanTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.config = load_decode_config(GP_ROOT / "config.json")
+        cls.config = _load_fullsize_decode_config()
 
     def test_graphs_match_operator_registry(self) -> None:
         operators = build_execplan_operators(self.config)

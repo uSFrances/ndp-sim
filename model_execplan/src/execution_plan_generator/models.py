@@ -46,6 +46,7 @@ class OperatorSpec:
 class ExecutionPlanInput:
     used_slices: int
     operators: list[OperatorSpec]
+    rms_norm_eps: float | None = None
 
     def enabled_slice_ids(self) -> list[int]:
         return [slice_id for slice_id in range(28) if (self.used_slices >> slice_id) & 1]
@@ -92,6 +93,7 @@ class OperatorTemplate:
     sfu_config_length: int | None = None
     address_plan: AddressPlan | None = None
     instance_mapping: dict[str, str] = field(default_factory=dict)
+    rms_norm_eps: float | None = None
 
 
 @dataclass(frozen=True)

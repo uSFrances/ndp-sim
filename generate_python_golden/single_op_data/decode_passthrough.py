@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -300,6 +301,10 @@ def _load_case_tensors(
     return inputs, output
 
 
+def _strip_layer_prefix(instance_id: str) -> str:
+    return re.sub(r"^l\d+_", "", instance_id)
+
+
 def slice_passthrough_case(
     case_entry: dict[str, object],
     golden_dir: Path,
@@ -311,25 +316,31 @@ def slice_passthrough_case(
     heads = _config_heads(config)
     slices_per_head = int(config["slice_per_head"])
     kv_slice_count = _config_kv_slice_count(config)
-    kv_targets = kv_install_targets_for_config(config)
     instance_id = str(case_entry.get("instance_id", ""))
-    if decode_padded_dims(config)["heads_per_group"] > 1 and instance_id in _GROUPED_ATTENTION_IDS:
+    base_id = _strip_layer_prefix(instance_id)
+    group_scope = case_entry.get("group_scope")
+
+    def _kv_targets() -> list[list[int]]:
+        return kv_install_targets_for_config(config)
+
+    if decode_padded_dims(config)["heads_per_group"] > 1 and base_id in _GROUPED_ATTENTION_IDS:
         return _grouped_attention_chunks(case_entry, golden_dir, config)
-    if instance_id in ("kv_mul_scale", "kv_mul_cast"):
+    if base_id in ("kv_mul_scale", "kv_mul_cast"):
         return _kv_norm_chunks(case_entry, golden_dir, config)
 
     inputs, output = _load_case_tensors(case_entry, golden_dir)
 
     if policy == "summac_hidden":
-        # K/V summac: 4-slice + kv_padding (pad 896→1024, split 4×256,
-        # recompute summac per logical slice, replicate via install_targets).
-        instance_id = str(case_entry.get("instance_id", ""))
-        is_kv_summac = instance_id.startswith("kv_")
+        is_kv_summac = (
+            group_scope == "kv_shared_4"
+            if group_scope is not None
+            else base_id.startswith("kv_")
+        )
         if is_kv_summac:
             from decode_ops import summac_partials as _summac_partials
             logical_slices = kv_slice_count
-            kv_pad_a = int(config["kv_padding_a"])  # 512 full-size
-            padded_total = kv_pad_a * logical_slices  # 1024
+            kv_pad_a = int(config["kv_padding_a"])
+            padded_total = kv_pad_a * logical_slices
 
             a_flat = np.asarray(inputs["A"], dtype=np.float32).reshape(-1, order="F")
             if a_flat.size < padded_total:
@@ -338,13 +349,14 @@ def slice_passthrough_case(
             else:
                 a_padded = a_flat[:padded_total]
 
-            partials = _summac_partials(a_padded, logical_slices)  # 4 values
+            partials = _summac_partials(a_padded, logical_slices)
 
             log_input = {"A": split_vector(a_padded, logical_slices)}
             log_output = [np.asarray([partials[i]], dtype=np.float32) for i in range(logical_slices)]
 
             input_chunks = {"A": [None] * slice_count}
             output_chunks = [None] * slice_count
+            kv_targets = _kv_targets()
             for lidx in range(logical_slices):
                 for pidx in kv_targets[lidx]:
                     input_chunks["A"][pidx] = log_input["A"][lidx]
@@ -354,14 +366,15 @@ def slice_passthrough_case(
             output_chunks = split_one_value_per_slice(output, slice_count)
     elif policy == "remote_summac":
         # Optimized prefill_remote_summac: 8 PEs produce 8 partials.
-        instance_id = str(case_entry.get("instance_id", ""))
-        is_kv = instance_id.startswith("kv_")
+        is_kv = (
+            group_scope == "kv_shared_4"
+            if group_scope is not None
+            else base_id.startswith("kv_")
+        )
         if is_kv:
-            # K/V remote_summac (4-slice): pad 896→1024, split 4×256,
-            # replicate via install_targets (same as original kv summac).
             logical_slices = kv_slice_count
-            kv_pad_a = int(config["kv_padding_a"])  # 512 full-size
-            padded_total = kv_pad_a * logical_slices  # 1024
+            kv_pad_a = int(config["kv_padding_a"])
+            padded_total = kv_pad_a * logical_slices
 
             a_flat = np.asarray(inputs["A"], dtype=np.float32).reshape(-1, order="F")
             if a_flat.size < padded_total:
@@ -375,6 +388,7 @@ def slice_passthrough_case(
 
             input_chunks = {"A": [None] * slice_count}
             output_chunks = [None] * slice_count
+            kv_targets = _kv_targets()
             for lidx in range(logical_slices):
                 for pidx in kv_targets[lidx]:
                     input_chunks["A"][pidx] = log_input["A"][lidx]
@@ -384,7 +398,6 @@ def slice_passthrough_case(
                 b_flat = np.asarray(inputs["B"], dtype=np.float32).reshape(-1, order="F")
                 input_chunks["B"] = [b_flat.copy() for _ in range(slice_count)]
         else:
-            # Attn/FFN remote_summac (28-slice): split A into 28 equal parts.
             a_flat = np.asarray(inputs["A"], dtype=np.float32).reshape(-1, order="F")
             input_chunks = {"A": split_vector(a_flat, slice_count)}
             if "B" in inputs:
@@ -392,7 +405,6 @@ def slice_passthrough_case(
                 input_chunks["B"] = [b_flat.copy() for _ in range(slice_count)]
             output_chunks = [output.copy() for _ in range(slice_count)]
     elif policy == "head_reduction":
-        # ── Attention head reduction: Mode B when output is (1, heads, 1) ──
         def _is_mode_b(tensor: np.ndarray) -> bool:
             arr = np.asarray(tensor)
             return (arr.ndim == 3 and arr.shape[1] == heads and arr.shape[2] == 1)
@@ -410,9 +422,6 @@ def slice_passthrough_case(
         }
         output_chunks = replicate_scalar(output, slice_count)
     elif policy == "hidden_elementwise":
-        # ── Attention chain: Mode B — (N, heads) split by head,
-        #     each head's full vector replicated to slice_per_head slices. ──
-        # Detect by shape: second dimension == num_heads (e.g. (32,7,1) or (1,7,1))
         def _is_mode_b(tensor: np.ndarray) -> bool:
             arr = np.asarray(tensor)
             if arr.ndim == 3 and arr.shape[1] == heads and arr.shape[2] == 1:
@@ -421,7 +430,16 @@ def slice_passthrough_case(
                 return True
             return False
 
-        if any(_is_mode_b(t) for t in (list(inputs.values()) + [output])):
+        if group_scope == "kv_slot":
+            groups = slice_count // kv_slice_count
+            def _split_kv_slot(tensor: np.ndarray) -> list[np.ndarray]:
+                flat = np.asarray(tensor).reshape(-1, order="F")
+                if flat.size == 1:
+                    return [tensor.copy() for _ in range(slice_count)]
+                return split_head_vectors(tensor, groups, kv_slice_count)
+            input_chunks = {port: _split_kv_slot(t) for port, t in inputs.items()}
+            output_chunks = _split_kv_slot(output)
+        elif any(_is_mode_b(t) for t in (list(inputs.values()) + [output])):
             def _mode_b(tensor: np.ndarray) -> list[np.ndarray]:
                 flat = np.asarray(tensor).reshape(-1, order="F")
                 if flat.size == 1:
@@ -429,15 +447,17 @@ def slice_passthrough_case(
                 return split_head_full_vectors(tensor, heads, slices_per_head)
             input_chunks = {port: _mode_b(t) for port, t in inputs.items()}
             output_chunks = _mode_b(output)
-
-        # K/V element-wise ops (kv_dim=128): split into 4 logical slices,
-        # replicate to 28 physical slices via KV_HW_PARAMS.install_targets.
-        # NO kv_padding — 128/4=32 is already integer.
         else:
-            kv_dim = int(config["num_key_value_heads"]) * int(config["head_dim"])
-            is_kv_elemwise = any(
-                np.asarray(t).reshape(-1, order="F").size == kv_dim
-                for t in (list(inputs.values()) + [output])
+            kv_dim = int(config["num_key_value_heads"]) * int(
+                config.get("head_dim_padded", config["head_dim"])
+            )
+            is_kv_elemwise = (
+                group_scope == "kv_shared_4"
+                if group_scope is not None
+                else any(
+                    np.asarray(t).reshape(-1, order="F").size == kv_dim
+                    for t in (list(inputs.values()) + [output])
+                )
             )
             if is_kv_elemwise:
                 logical_slices = kv_slice_count
@@ -449,11 +469,11 @@ def slice_passthrough_case(
                 logical_input_chunks = {port: _split_kv_4(t) for port, t in inputs.items()}
                 logical_output_chunks = _split_kv_4(output)
 
-                # Replicate to physical slices (linear round-robin, not GEMV interleaved)
                 input_chunks = {}
                 for port in inputs:
                     input_chunks[port] = [None] * slice_count
                 output_chunks = [None] * slice_count
+                kv_targets = _kv_targets()
                 for logical_idx in range(logical_slices):
                     for phys_idx in kv_targets[logical_idx]:
                         for port in inputs:
@@ -470,23 +490,16 @@ def slice_passthrough_case(
                 }
                 output_chunks = _split_or_replicate(output, slice_count)
     elif policy == "remote_sum":
-        # ── Attention remote_sum: Mode B when output is (N, heads, 1) ──
-        instance_id = str(case_entry.get("instance_id", ""))
         def _is_mode_b(tensor: np.ndarray) -> bool:
             arr = np.asarray(tensor)
             return (arr.ndim == 3 and arr.shape[1] == heads and arr.shape[2] == 1)
-        # Per-slice partials: input is (N, slices_per_head, heads), each
-        # (head, slice) pair has its own partial vector (from op22 GEMV local).
         def _is_per_slice_partials(tensor: np.ndarray) -> bool:
             arr = np.asarray(tensor)
             return (arr.ndim == 3 and arr.shape[1] == slices_per_head and arr.shape[2] == heads)
 
-        if "qkt_remote_sum" in instance_id:
-            # Input A = per-slice partials (32 per slice), same as original.
-            # Pad each slice's partial with 3× zeros to 128 elements
-            # (4 chunks of 32; only chunk 0 is real).
+        if "qkt_remote_sum" in base_id:
             partials = split_per_slice_partials(inputs["A"], heads, slices_per_head)
-            chunk_size = int(partials[0].size)  # 32
+            chunk_size = int(partials[0].size)
             input_chunks = {"A": [None] * slice_count}
             for idx in range(slice_count):
                 padded = np.zeros(4 * chunk_size, dtype=partials[idx].dtype)
@@ -495,11 +508,8 @@ def slice_passthrough_case(
             if "B" in inputs:
                 b_flat = np.asarray(inputs["B"], dtype=np.float32).reshape(-1, order="F")
                 input_chunks["B"] = [b_flat.copy() for _ in range(slice_count)]
-            # Output D = same as original (32 per head per slice, Mode B)
             output_chunks = split_head_full_vectors(output, heads, slices_per_head)
-        elif "decode_sum" in instance_id:
-            # decode_sum: input A is [8, 1, 1] (8 partials from remote_summac),
-            # output is [1, 1, 1] (scalar).  All 28 slices see the same data.
+        elif "decode_sum" in base_id:
             input_chunks = {
                 port: [tensor.copy() for _ in range(slice_count)]
                 for port, tensor in inputs.items()
@@ -511,36 +521,23 @@ def slice_passthrough_case(
         elif _is_mode_b(output):
             input_chunks = {"A": split_head_full_vectors(inputs["A"], heads, slices_per_head)}
             output_chunks = split_head_full_vectors(output, heads, slices_per_head)
-        # K/V remote_sum: 4 logical slices (slice_per_head), linear round-robin.
-        elif instance_id.startswith("kv_") and "remote_sum" in instance_id and "decode_sum" not in instance_id and "qkt" not in instance_id:
+        elif (
+            (group_scope == "kv_shared_4" or (group_scope is None and base_id.startswith("kv_")))
+            and "remote_sum" in base_id
+            and "decode_sum" not in base_id
+            and "qkt" not in base_id
+        ):
             logical_slices = kv_slice_count
-            # Golden produces one partial value per logical KV slice.
             log_input = {"A": split_one_value_per_slice(inputs["A"], logical_slices)}
             log_output = [output.copy() for _ in range(logical_slices)]
 
             input_chunks = {"A": [None] * slice_count}
             output_chunks = [None] * slice_count
+            kv_targets = _kv_targets()
             for lidx in range(logical_slices):
                 for pidx in kv_targets[lidx]:
                     input_chunks["A"][pidx] = log_input["A"][lidx]
                     output_chunks[pidx] = log_output[lidx]
-        elif "qkt_remote_sum" in instance_id:
-            # remote_sum_qkt: input A is [attn_len, sph, heads] concatenated
-            # from 4 sub-ops, output is [attn_len, heads, 1].  All 28 slices
-            # see the same data (remote reduction across slices).
-            input_chunks = {
-                port: [tensor.copy() for _ in range(slice_count)]
-                for port, tensor in inputs.items()
-            }
-            output_chunks = [output.copy() for _ in range(slice_count)]
-        elif "decode_sum" in instance_id:
-            # decode_sum: input A is [8, 1, 1] (8 partials from remote_summac),
-            # output is [1, 1, 1] (scalar).  All 28 slices see the same data.
-            input_chunks = {
-                port: [tensor.copy() for _ in range(slice_count)]
-                for port, tensor in inputs.items()
-            }
-            output_chunks = [output.copy() for _ in range(slice_count)]
         else:
             input_chunks = {"A": split_one_value_per_slice(inputs["A"], slice_count)}
             output_chunks = replicate_scalar(output, slice_count)
@@ -555,34 +552,43 @@ def slice_passthrough_case(
     return input_chunks, output_chunks
 
 
-def write_passthrough_case(
+def is_kv_physical_layout(
     case_entry: dict[str, object],
     golden_dir: Path,
-    install_dir: Path,
     config: dict[str, object],
-    op_label: str = "",
-) -> None:
-    input_chunks, output_chunks = slice_passthrough_case(case_entry, golden_dir, config)
-    entry_id = op_label or str(case_entry.get("instance_id", case_entry.get("id", case_entry.get("name", ""))))
-    instance_id = str(case_entry.get("instance_id", ""))
-    op_dir = install_dir / entry_id
-    slice_count = len(output_chunks)
+    output_chunks: list[np.ndarray],
+) -> bool:
+    """Return True when ``slice_passthrough_case`` already placed chunks at physical slices."""
+    group_scope = case_entry.get("group_scope")
+    if group_scope == "kv_shared_4":
+        return True
+    if group_scope in ("kv_slot", "global_28", "pass_q", "pass_attn", "pass_out"):
+        return False
 
-    # Non-KV chunks are in logical order → apply physical_mapping before writing.
-    kv_dim = int(config["num_key_value_heads"]) * int(config["head_dim"])
-    is_kv = instance_id.startswith("kv_") or any(
+    base_id = _strip_layer_prefix(str(case_entry.get("instance_id", "")))
+    kv_dim = int(config["num_key_value_heads"]) * int(
+        config.get("head_dim_padded", config["head_dim"])
+    )
+    is_kv = base_id.startswith("kv_") or any(
         ch is not None and np.asarray(ch).size == kv_dim
         for ch in output_chunks
     )
-    # Also check original golden tensor sizes (before splitting into chunks).
-    # ops like k_rope_sin/k_rope_cos have instance_id "k_..." (not "kv_...")
-    # and their per-slice chunks are 32, not kv_dim=128.
     if not is_kv:
         inputs_raw, output_raw = _load_case_tensors(case_entry, golden_dir)
         _tensors = list(inputs_raw.values()) + [output_raw]
         is_kv = any(np.asarray(t).size == kv_dim for t in _tensors)
+    return is_kv
 
-    if not is_kv:
+
+def map_passthrough_to_physical(
+    case_entry: dict[str, object],
+    golden_dir: Path,
+    config: dict[str, object],
+) -> tuple[dict[str, list[np.ndarray]], list[np.ndarray]]:
+    """Slice golden tensors and map logical slices to physical slice indices."""
+    input_chunks, output_chunks = slice_passthrough_case(case_entry, golden_dir, config)
+    slice_count = len(output_chunks)
+    if not is_kv_physical_layout(case_entry, golden_dir, config, output_chunks):
         phys = BASE_HW_PARAMS["physical_mapping"]
         remapped_input = {port: [None] * slice_count for port in input_chunks}
         remapped_output = [None] * slice_count
@@ -591,8 +597,22 @@ def write_passthrough_case(
             for port in input_chunks:
                 remapped_input[port][physical_idx] = input_chunks[port][logical_idx]
             remapped_output[physical_idx] = output_chunks[logical_idx]
-        input_chunks = remapped_input
-        output_chunks = remapped_output
+        input_chunks = remapped_input  # type: ignore[assignment]
+        output_chunks = remapped_output  # type: ignore[assignment]
+    return input_chunks, output_chunks
+
+
+def write_passthrough_case(
+    case_entry: dict[str, object],
+    golden_dir: Path,
+    install_dir: Path,
+    config: dict[str, object],
+    op_label: str = "",
+) -> None:
+    input_chunks, output_chunks = map_passthrough_to_physical(case_entry, golden_dir, config)
+    entry_id = op_label or str(case_entry.get("instance_id", case_entry.get("id", case_entry.get("name", ""))))
+    op_dir = install_dir / entry_id
+    slice_count = len(output_chunks)
 
     for slice_index in range(slice_count):
         slice_dir = op_dir / f"slice{slice_index:02d}"

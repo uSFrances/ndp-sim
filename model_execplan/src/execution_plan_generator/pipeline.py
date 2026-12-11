@@ -144,6 +144,7 @@ class ExecutionPlanPipeline:
                 operator=op,
                 address_plan=address_plan,
                 use_global_addrs=True,
+                rms_norm_eps=execution_input.rms_norm_eps,
             )
 
             # Write patched JSON to output jsons dir, named with operator id
@@ -239,6 +240,7 @@ class ExecutionPlanPipeline:
                 address_plan=address_plan,
                 apply_instance_mapping=True,
                 instance_mapping=op_mapping,
+                rms_norm_eps=execution_input.rms_norm_eps,
             )
             updated_templates[op.op_id] = replace(
                 template,

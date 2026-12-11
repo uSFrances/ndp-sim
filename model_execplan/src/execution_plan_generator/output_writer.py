@@ -59,6 +59,7 @@ def write_emulator_bundle(
             payload=op_payload,
             operator=op,
             address_plan=address_plan,
+            rms_norm_eps=execution_input.rms_norm_eps,
         )
 
         # Check all slices for missing data before writing anything for this op.
@@ -133,6 +134,7 @@ def _patch_emulator_operator_json_payload(
     operator: OperatorSpec,
     address_plan: AddressPlan,
     use_global_addrs: bool = False,
+    rms_norm_eps: float | None = None,
 ) -> None:
     _patch_stream_base_addrs(
         payload=payload,
@@ -147,6 +149,7 @@ def _patch_emulator_operator_json_payload(
         template=OperatorTemplate(op_type=operator.op_type),
         address_plan=address_plan,
         apply_instance_mapping=False,
+        rms_norm_eps=rms_norm_eps,
     )
     for field_key, value in updates.items():
         _apply_control_update_to_operator_json(
@@ -353,9 +356,8 @@ def _apply_control_update_to_operator_json(
             return
         inport = pe_node.get(f"inport{inport_idx}")
         if isinstance(inport, dict):
-            # Keep symbolic form in emulator json for readability/debugging.
-            # Derive expression from encoded fp32 value instead of assuming a_k.
-            inport["constant"] = _format_fp32_bits_as_symbolic(value)
+            # Keep symbolic form for inport1 (e.g. 1/a_k); keep bit-exact JSON float for other ports (e.g. rms_norm_eps).
+            inport["constant"] = _format_fp32_bits_as_symbolic(value) if inport_idx == 1 else _decode_fp32_bits(value)
         return
 
     if instance.startswith("iga_col_lc") and config_path.startswith("buffer_loop_configs.COL_LC."):
