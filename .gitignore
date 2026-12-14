@@ -19,6 +19,7 @@ golden_models/
 model_execplan/output/
 model_execplan/output/*zip
 generate_python_golden/kv_cache
+examples/
 
 !operator_base_info.json
 !generate_python_golden/README.md
