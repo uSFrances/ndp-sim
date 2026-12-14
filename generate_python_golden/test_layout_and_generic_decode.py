@@ -479,6 +479,56 @@ class NumericalEquivalenceTests(unittest.TestCase):
         sv_case = next(c for c in kloc_cases if c.instance_id == "attn_sv_p0")
         self.assertEqual(sv_case.output.shape, (32, 4, 7))
 
+    def test_default_random_mask_matches_across_k_local_and_replicate(self) -> None:
+        cfg = _base_config(
+            hidden_size=1536,
+            intermediate_size=896,
+            num_attention_heads=12,
+            num_key_value_heads=2,
+            head_dim=128,
+            random_seed=7,
+        )
+        w, kv, _, _ = _make_synthetic_inputs(cfg, seed=7)
+        rep_cases = build_decode_golden_cases_optimized_padded(
+            cfg, weights=w, kv_cache=kv, kv_mode="replicate"
+        )
+        kloc_cases = build_decode_golden_cases_optimized_padded(
+            cfg, weights=w, kv_cache=kv, kv_mode="k_local"
+        )
+
+        rep_plan = derive_layout_plan(cfg, kv_mode="replicate")
+        kloc_plan = derive_layout_plan(cfg, kv_mode="k_local")
+        rep_masks = [
+            next(
+                c for c in rep_cases if c.instance_id == f"attn_add_mask_{tag}"
+            ).inputs[1].reshape(32, rep_plan.heads_per_pass)
+            for tag in ("A", "B")
+        ]
+        kloc_masks = [
+            next(
+                c for c in kloc_cases if c.instance_id == f"attn_add_mask_p{p}"
+            ).inputs[1].reshape(32, kloc_plan.heads_per_pass)
+            for p in range(kloc_plan.attention_passes)
+        ]
+
+        rep_by_q: dict[int, np.ndarray] = {}
+        for p_idx, row in enumerate(rep_plan.pass_q_heads):
+            for g_idx, q_id in enumerate(row):
+                if q_id is not None:
+                    rep_by_q[q_id] = rep_masks[p_idx][:, g_idx]
+        for p_idx, row in enumerate(kloc_plan.pass_q_heads):
+            for g_idx, q_id in enumerate(row):
+                if q_id is not None:
+                    np.testing.assert_array_equal(kloc_masks[p_idx][:, g_idx], rep_by_q[q_id])
+
+        rep_out = rep_cases[-1].output.reshape(-1)[:1536].astype(np.float64)
+        kloc_out = kloc_cases[-1].output.reshape(-1)[:1536].astype(np.float64)
+        cos_sim = float(
+            np.dot(rep_out, kloc_out) / (np.linalg.norm(rep_out) * np.linalg.norm(kloc_out))
+        )
+        self.assertGreaterEqual(cos_sim, 0.9999)
+        np.testing.assert_allclose(kloc_out, rep_out, atol=3e-2, rtol=3e-2)
+
 
 class EndToEndGoldenInstallValidateTests(unittest.TestCase):
     def test_mha_nobias_and_kv_pad_lt_hidden_padded(self) -> None:

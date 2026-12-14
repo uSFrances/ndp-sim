@@ -21,8 +21,11 @@ RECOVERY_RULE = "NDPFuncModel-main.compute_rec_sfu: frexp + full LUT value * pow
 
 
 def load_coefficients(archive: Path, name: str) -> tuple[list[float], list[float], list[float]]:
-    with zipfile.ZipFile(archive) as zf:
-        lines = zf.read(f"SFU_Coeff/{name}.txt").decode("ascii").splitlines()
+    if archive.is_dir():
+        lines = (archive / f"{name}.txt").read_text(encoding="ascii").splitlines()
+    else:
+        with zipfile.ZipFile(archive) as zf:
+            lines = zf.read(f"SFU_Coeff/{name}.txt").decode("ascii").splitlines()
     words: list[float] = []
     for line in lines:
         if len(line) != 128:
@@ -177,7 +180,11 @@ def compare(root: Path, op: int, tables: dict[str, Lookup], sum_mode: str) -> tu
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hardware-root", type=Path, default=Path(r"D:\compare\layer0_run0923"))
-    parser.add_argument("--coeff-zip", type=Path, default=Path(r"D:\resnets\NDPFuncModel-main\SFU_Coeff.zip"))
+    parser.add_argument(
+        "--coeff-zip",
+        type=Path,
+        default=Path(__file__).resolve().parents[2] / "model_execplan" / "config" / "SFU_Coeff",
+    )
     parser.add_argument("--ops", type=int, nargs="*", default=list(SFU_OPS))
     parser.add_argument("--diagnose-op27", action="store_true",
                         help="also compare non-hardware reduction orders for op27")

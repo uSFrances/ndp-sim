@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import os
 import glob
@@ -142,9 +143,13 @@ SWAP_AB_PREFIXES = {
     "blk.0_Kcur-0-add_op-add",
     "blk.0_Qcur-0-add_op-add",
     "blk.0_Vcur-0-add_op-add",
+    "blk.0_Kcur-0_op-add",
+    "blk.0_Qcur-0_op-add",
+    "blk.0_Vcur-0_op-add",
     "blk.0_attn_norm-0_op-mul",
     "blk.0_ffn_norm-0_op-mul",
     "blk.0_ffn_inp-0_op-add",
+    "blk.0_l_out-0_op-add",
     "blk.0_l",
 }
 
@@ -166,15 +171,16 @@ def save_before_relayout(before_install_dir, op_id, slice_idx, out_name, matrix_
     matrix_2d.reshape(-1, order=flatten_order).tofile(out_path)
     convert_to_128bit_txt(out_path, rows=matrix_2d.shape[0], cols=matrix_2d.shape[1], file_dtype=matrix_2d.dtype)
 
-def process_regular_tensors(input_dir, output_dir):
+def process_regular_tensors(input_dir, output_dir, params=None):
     """
     处理通用生成的 sub_op .bin 文件。
     自动从文件名读取数据尺寸，默认按 N 维度把数据裁剪分给 28 个 slice 并采用 M8_N 排列。
     """
     print(f"🚀 Starting Regular tensor relayout in: {input_dir}")
-    
-    num_heads = MODEL_PARAMS["num_attention_heads"]
-    slice_per_head = MODEL_PARAMS["slice_per_head"]
+    active_params = MODEL_PARAMS if params is None else params
+
+    num_heads = active_params["num_attention_heads"]
+    slice_per_head = active_params["slice_per_head"]
     head_replicated_slices = num_heads * slice_per_head
     num_slices = head_replicated_slices
     bin_files = glob.glob(os.path.join(input_dir, "*.bin"))
@@ -196,10 +202,10 @@ def process_regular_tensors(input_dir, output_dir):
         print("❌ No valid .bin files found in the directory.")
         return
 
-    # 提取前缀：严格到 _inX 或 _out 或 _shape 之前
+    # 提取前缀：严格到 _inX_ 或 _out_ 或 _shape 之前
     def extract_prefix(f):
         base = os.path.basename(f)
-        return re.split(r'_in\d+|_out|_shape', base)[0]
+        return re.split(r'_in\d+_|_out_|_shape', base)[0]
 
     prefixes = sorted(list(set([extract_prefix(f) for f in valid_files])))
     for target_prefix in prefixes:
@@ -305,7 +311,7 @@ def process_regular_tensors(input_dir, output_dir):
                 slice_data = slice_data.T
                 
                 if (
-                    target_prefix == "blk.0_Vcur-0-add_op-add"
+                    target_prefix in ("blk.0_Vcur-0-add_op-add", "blk.0_Vcur-0_op-add")
                     and matrix_id in {"B", "D"}
                 ):
                     relayout_data = relayout_slice_N8_M(slice_data)
@@ -318,9 +324,20 @@ def process_regular_tensors(input_dir, output_dir):
 
     print(f"\n✅ All Regular groups processed under: {output_dir}")
 
-if __name__ == "__main__":
+def main(argv=None):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    # 将输入目录指向上一级的 python_golden，而不是 sub_ops
-    input_dir = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
-    output_dir = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data", "regular"))
-    process_regular_tensors(input_dir, output_dir)
+    default_input = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
+    default_output_root = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data"))
+
+    parser = argparse.ArgumentParser(description="Relayout regular tensors.")
+    parser.add_argument("-i", "--input", default=default_input, help="Directory of the golden data.")
+    parser.add_argument("-o", "--output", default=default_output_root, help="Directory of the output data root.")
+    parser.add_argument("--config", default=CONFIG_PATH, help="Path to the config.json file.")
+    args = parser.parse_args(argv)
+
+    params = load_model_params(args.config)
+    process_regular_tensors(args.input, os.path.join(args.output, "regular"), params=params)
+
+
+if __name__ == "__main__":
+    main()

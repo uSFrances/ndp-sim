@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import os
 import glob
@@ -188,17 +189,19 @@ def process_rmsnorm_tensors(
     kv_sum_bin_name=None,
     kv_replace_filenames=None,
     kv_caseA_preferred_source_key="sum_mac_in0",
+    params=None,
 ):
     """
     处理 rmsnorm 生成的所有 sub_op .bin 文件。
     """
     print(f"🚀 Starting RMSNorm tensor relayout in: {input_dir}")
+    active_params = MODEL_PARAMS if params is None else params
 
-    num_heads = MODEL_PARAMS["num_attention_heads"]
-    slice_per_head = MODEL_PARAMS["slice_per_head"]
+    num_heads = active_params["num_attention_heads"]
+    slice_per_head = active_params["slice_per_head"]
     used_slices = num_heads * slice_per_head
     if kv_sum_bin_name is None:
-        kv_sum_bin_name = f"kv_caseA_sum_{MODEL_PARAMS['sequence_length']}x{used_slices}_fstyle.bin"
+        kv_sum_bin_name = f"kv_caseA_sum_{active_params['sequence_length']}x{used_slices}_fstyle.bin"
 
     bin_files = glob.glob(os.path.join(input_dir, "*.bin"))
     valid_files = [f for f in bin_files if "rms_norm" in os.path.basename(f) and "_subop" in os.path.basename(f)]
@@ -319,7 +322,7 @@ def process_rmsnorm_tensors(
         print(f"🔁 Generating KV-style relayout for group: {target_prefix} -> {kv_group_output_dir}")
 
         if kv_replace_filenames is None:
-            seq = MODEL_PARAMS["sequence_length"]
+            seq = active_params["sequence_length"]
             kv_replace_filenames = {
                 f"blk.0_norm-0_op-rms_norm_subop-sum_mac_out_shape{seq}x{used_slices}x1x1_dtype_f32.bin",
                 f"blk.0_norm-0_op-rms_norm_subop-remote_sum_in0_shape{seq}x{used_slices}x1x1_dtype_f32.bin",
@@ -486,8 +489,22 @@ def process_rmsnorm_tensors(
 
     print(f"\n✅ All RMS-Norm groups processed under: {output_dir}")
 
-if __name__ == "__main__":
+def main(argv=None):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    input_dir = os.path.abspath(os.path.join(current_dir, "..", "python_golden", "sub_ops"))
-    output_dir = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data", "rmsnorm"))
-    process_rmsnorm_tensors(input_dir, output_dir)
+    default_input_root = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
+    default_output_root = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data"))
+
+    parser = argparse.ArgumentParser(description="Relayout RMSNorm tensors.")
+    parser.add_argument("-i", "--input", default=default_input_root, help="Directory of the golden data root (or sub_ops dir).")
+    parser.add_argument("-o", "--output", default=default_output_root, help="Directory of the output data root.")
+    parser.add_argument("--config", default=CONFIG_PATH, help="Path to the config.json file.")
+    args = parser.parse_args(argv)
+
+    subop_dir = os.path.join(args.input, "sub_ops")
+    resolved_input = subop_dir if os.path.isdir(subop_dir) else args.input
+    params = load_model_params(args.config)
+    process_rmsnorm_tensors(resolved_input, os.path.join(args.output, "rmsnorm"), params=params)
+
+
+if __name__ == "__main__":
+    main()

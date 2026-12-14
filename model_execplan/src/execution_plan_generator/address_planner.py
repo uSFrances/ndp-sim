@@ -713,46 +713,54 @@ class AddressPlanner:
         spans_all_groups = ilv_for_size >= interleave and span < interleave
 
         # Determine which physical banks this tensor occupies.
-        if force_bank is not None:
-            banks_to_use = [force_bank]
-            gi = force_bank // span
-        elif spans_all_groups:
-            banks_to_use = list(range(self.MAX_BANKS))
-            gi = 0
-        elif force_group_idx is not None:
-            gi = force_group_idx
-            group_start = self._group_start_bank(gi, span)
-            banks_to_use = list(range(group_start, group_start + span))
-        elif ilv_for_size == 1:
-            # Single-bank tensor: choose the least-used bank, respecting
-            # avoid_group.
-            gi = self._choose_bank_group_from_banks(
-                bank_cursors, span, avoid_group
+        def _select_banks(active_avoid: int | None) -> tuple[list[int], int]:
+            if force_bank is not None:
+                return [force_bank], force_bank // span
+            if spans_all_groups:
+                return list(range(self.MAX_BANKS)), 0
+            if force_group_idx is not None:
+                start_bank = self._group_start_bank(force_group_idx, span)
+                return list(range(start_bank, start_bank + span)), force_group_idx
+            chosen_gi = self._choose_bank_group_from_banks(
+                bank_cursors, span, active_avoid
             )
-            group_start = self._group_start_bank(gi, span)
-            best_b = group_start
-            best_key = (bank_cursors[group_start].row, bank_cursors[group_start].col)
-            for b in range(group_start + 1, group_start + span):
-                key = (bank_cursors[b].row, bank_cursors[b].col)
-                if key < best_key:
-                    best_key = key
-                    best_b = b
-            banks_to_use = [best_b]
-        else:
-            # Multi-bank tensor: choose the least-used group.
-            gi = self._choose_bank_group_from_banks(
-                bank_cursors, span, avoid_group
-            )
-            group_start = self._group_start_bank(gi, span)
-            banks_to_use = list(range(group_start, group_start + span))
+            group_start = self._group_start_bank(chosen_gi, span)
+            if ilv_for_size == 1:
+                best_b = group_start
+                best_key = (bank_cursors[group_start].row, bank_cursors[group_start].col)
+                for b in range(group_start + 1, group_start + span):
+                    key = (bank_cursors[b].row, bank_cursors[b].col)
+                    if key < best_key:
+                        best_key = key
+                        best_b = b
+                return [best_b], chosen_gi
+            return list(range(group_start, group_start + span)), chosen_gi
 
-        # Starting position = the most-advanced cursor across all banks
-        # this tensor will occupy.  This guarantees no overlap with prior
-        # allocations on any of those banks.
+        can_relax_avoid = (
+            force_bank is None
+            and not spans_all_groups
+            and force_group_idx is None
+            and avoid_group is not None
+        )
+        banks_to_use, gi = _select_banks(avoid_group)
         start_cursor = max(
             (bank_cursors[b] for b in banks_to_use),
             key=lambda c: (c.row, c.col),
         )
+        try:
+            new_cursor = self._advance_single(start_cursor, words)
+        except AddressPlanningError:
+            if not can_relax_avoid:
+                raise
+            # Soft avoid_group hint only prevents crowding; if the avoided bank group
+            # would overflow DRAM while another bank group has capacity, fall back.
+            banks_to_use, gi = _select_banks(None)
+            start_cursor = max(
+                (bank_cursors[b] for b in banks_to_use),
+                key=lambda c: (c.row, c.col),
+            )
+            new_cursor = self._advance_single(start_cursor, words)
+
         row = start_cursor.row
         col = start_cursor.col
         bank = banks_to_use[0]
@@ -768,7 +776,6 @@ class AddressPlanner:
             )
 
         # Advance every occupied bank's cursor by the same amount.
-        new_cursor = self._advance_single(start_cursor, words)
         for b in banks_to_use:
             bank_cursors[b] = new_cursor
 

@@ -954,6 +954,19 @@ def build_decode_golden_cases_optimized_padded(
         # Per-head attention passes
         # ------------------------------------------------------------------
         sm_scale = np.float32(1.0 / np.sqrt(float(real_head_dim)))
+        if layer_mask is None:
+            # Sample in replicate pass-column order and index by logical real_q so
+            # k_local and replicate apply the same mask to each logical Q head.
+            mask_draw_passes = (
+                attention_passes
+                if plan.kv_mode == "replicate"
+                else (heads + heads_per_pass - 1) // heads_per_pass
+            )
+            sampled_passes = [
+                rng.uniform(-0.5, 0.5, (attention_length, heads_per_pass)).astype(np.float32)
+                for _ in range(mask_draw_passes)
+            ]
+            layer_mask = np.concatenate(sampled_passes, axis=1)[:, :heads]
 
         def _build_attention_pass(pass_id: int, tag: str, q_out: np.ndarray) -> np.ndarray:
             p_heads = plan.pass_q_heads[pass_id]
@@ -1016,18 +1029,10 @@ def build_decode_golden_cases_optimized_padded(
                 group_scope="pass_attn",
             )
 
-            if layer_mask is not None:
-                attn_mask = np.zeros((attention_length, heads_per_pass), dtype=np.float32)
-                for local_head, real_q in enumerate(p_heads):
-                    if real_q is not None:
-                        attn_mask[:, local_head] = layer_mask[:, real_q]
-            else:
-                attn_mask = rng.uniform(-0.5, 0.5, (attention_length, heads_per_pass)).astype(
-                    np.float32
-                )
-                for local_head, real_q in enumerate(p_heads):
-                    if real_q is None:
-                        attn_mask[:, local_head] = 0.0
+            attn_mask = np.zeros((attention_length, heads_per_pass), dtype=np.float32)
+            for local_head, real_q in enumerate(p_heads):
+                if real_q is not None:
+                    attn_mask[:, local_head] = layer_mask[:, real_q]
 
             op_masked = attn_scores_2d * sm_scale + attn_mask
             _add(

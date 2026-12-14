@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import os
 import glob
@@ -250,7 +251,7 @@ def save_before_relayout(before_install_dir, op_id, slice_idx, out_name, matrix_
     convert_to_128bit_txt(out_path, rows=matrix_2d.shape[0], cols=matrix_2d.shape[1], dtype=dtype)
 
 def infer_gemm_local_params(group_files, target_prefix):
-    is_attn_scores = "attn_scores" in target_prefix
+    is_attn_scores = ("attn_scores" in target_prefix) or ("kq-" in target_prefix)
     K, L, H = None, None, None
 
     for fp in group_files:
@@ -271,15 +272,23 @@ def infer_gemm_local_params(group_files, target_prefix):
 
     return K, L, H
 
-def process_gemm_local_tensors(input_dir, output_dir):
+def process_gemm_local_tensors(input_dir, output_dir, params=None):
     print(f"🚀 Starting GEMM-Local tensor relayout in: {input_dir}")
-    
+    active_params = MODEL_PARAMS if params is None else params
+
     bin_files = glob.glob(os.path.join(input_dir, "*.bin"))
-    
-    valid_files = [f for f in bin_files if ("gemm_local" in os.path.basename(f) or 
-                                             "attn_scores" in os.path.basename(f) or 
-                                             "attn_out" in os.path.basename(f)) and 
-                                            ("_in" in os.path.basename(f) or "_out" in os.path.basename(f))]
+
+    valid_files = [
+        f for f in bin_files
+        if (
+            "gemm_local" in os.path.basename(f)
+            or "attn_scores" in os.path.basename(f)
+            or "attn_out" in os.path.basename(f)
+            or "kq-" in os.path.basename(f)
+            or "kqv-" in os.path.basename(f)
+        )
+        and ("_in" in os.path.basename(f) or "_out" in os.path.basename(f))
+    ]
     if not valid_files:
         print("❌ No valid gemm_local .bin files found in the directory.")
         return
@@ -307,8 +316,9 @@ def process_gemm_local_tensors(input_dir, output_dir):
         if K is None or L is None or H is None:
             continue
 
-        is_attn_scores_group = "attn_scores" in target_prefix
-        slices_per_head = MODEL_PARAMS["slice_per_head"]
+        seq_len = active_params.get("sequence_length", L)
+        is_attn_scores_group = ("attn_scores" in target_prefix) or ("kq-" in target_prefix)
+        slices_per_head = active_params["slice_per_head"]
         num_slices = slices_per_head * H
         if K % slices_per_head != 0:
             print(f"  ⚠️ Skip {target_prefix}: K={K} is not divisible by slice_per_head={slices_per_head}")
@@ -366,7 +376,8 @@ def process_gemm_local_tensors(input_dir, output_dir):
 
                 # A 端口（原B，对应 _in1）
                 elif matrix_id == "A":
-                    data_3d = data.reshape((K, L, H), order='F')
+                    in1_m = seq_len if data.size == K * seq_len * H else L
+                    data_3d = data.reshape((K, in1_m, H), order='F')
                     for h_idx in range(H):
                         for i in range(slices_per_head):
                             k_start = i * slice_k
@@ -461,8 +472,20 @@ def process_gemm_local_tensors(input_dir, output_dir):
 
     print(f"\n✅ All GEMM-Local groups processed under: {output_dir}")
 
-if __name__ == "__main__":
+def main(argv=None):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    input_dir = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
-    output_dir = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data", "gemm_local"))
-    process_gemm_local_tensors(input_dir, output_dir)
+    default_input = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
+    default_output_root = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data"))
+
+    parser = argparse.ArgumentParser(description="Relayout GEMM-Local tensors.")
+    parser.add_argument("-i", "--input", default=default_input, help="Directory of the golden data.")
+    parser.add_argument("-o", "--output", default=default_output_root, help="Directory of the output data root.")
+    parser.add_argument("--config", default=CONFIG_PATH, help="Path to the config.json file.")
+    args = parser.parse_args(argv)
+
+    params = load_model_params(args.config)
+    process_gemm_local_tensors(args.input, os.path.join(args.output, "gemm_local"), params=params)
+
+
+if __name__ == "__main__":
+    main()

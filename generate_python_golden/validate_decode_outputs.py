@@ -223,7 +223,11 @@ def _validate_gemv(
     return checked
 
 
-def _validate_execplan(execplan_root: Path, install_dir: Path) -> tuple[int, int]:
+def _validate_execplan(
+    execplan_root: Path,
+    install_dir: Path,
+    expected_op_ids: list[str] | None = None,
+) -> tuple[int, int]:
     execplan_path = execplan_root / "install" / "execplan.txt"
     sca_path = execplan_root / "sca_cfg.json"
     _assert(execplan_path.is_file(), f"missing execution plan: {execplan_path}")
@@ -268,10 +272,16 @@ def _validate_execplan(execplan_root: Path, install_dir: Path) -> tuple[int, int
     _assert(int(package_manifest.get("tensor_files", -1)) == tensor_paths, "wrong package tensor count")
 
     config_root = execplan_root / "config"
-    for spec in SUPPORTED_DECODE_OPERATORS:
-        op_dir = config_root / spec.op_id
-        _assert(any(op_dir.glob("*bitstream_64b.bin")), f"missing 64-bit bitstream for {spec.op_id}")
-        _assert(any(op_dir.glob("*bitstream_128b.bin")), f"missing 128-bit bitstream for {spec.op_id}")
+    if expected_op_ids and (config_root / expected_op_ids[0]).is_dir():
+        for op_id in expected_op_ids:
+            op_dir = config_root / op_id
+            _assert(any(op_dir.glob("*bitstream_64b.bin")), f"missing 64-bit bitstream for {op_id}")
+            _assert(any(op_dir.glob("*bitstream_128b.bin")), f"missing 128-bit bitstream for {op_id}")
+    else:
+        for spec in SUPPORTED_DECODE_OPERATORS:
+            op_dir = config_root / spec.op_id
+            _assert(any(op_dir.glob("*bitstream_64b.bin")), f"missing 64-bit bitstream for {spec.op_id}")
+            _assert(any(op_dir.glob("*bitstream_128b.bin")), f"missing 128-bit bitstream for {spec.op_id}")
     return len(lines), referenced_paths
 
 
@@ -292,8 +302,10 @@ def validate_decode_outputs(
 
     instances = manifest.get("instances", manifest.get("operators", []))
     checked_tensors = 0
+    expected_op_ids: list[str] = []
     for entry in instances:
         entry_id = _resolve_op_dir_name(entry, install_dir)
+        expected_op_ids.append(entry_id)
         op_dir = install_dir / entry_id
         slices = sorted(path for path in op_dir.glob("slice??") if path.is_dir())
         _assert(len(slices) == int(config["used_slices"]), f"wrong slice count for {entry_id}")
@@ -304,7 +316,9 @@ def validate_decode_outputs(
                 entry, golden_manifest_path.parent, install_dir, config
             )
 
-    execplan_lines, package_files = _validate_execplan(execplan_root, install_dir)
+    execplan_lines, package_files = _validate_execplan(
+        execplan_root, install_dir, expected_op_ids=expected_op_ids
+    )
     unique_types = len({entry.get("op_name", entry.get("name")) for entry in instances})
     result = {
         "operator_types": unique_types,

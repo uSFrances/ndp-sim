@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import os
 import glob
@@ -154,7 +155,7 @@ def split_op1_matrix_b_slices(matrix_2d, inferred_slices):
     """
     return list(np.array_split(matrix_2d, inferred_slices, axis=0))
 
-def infer_rope_params(group_files, target_prefix):
+def infer_rope_params(group_files, target_prefix, default_params=None):
     """
     从文件名精准提取物理参数：
     如果是 128x7x32x1 这种多头结构：
@@ -184,18 +185,20 @@ def infer_rope_params(group_files, target_prefix):
                 # 对应 128x32 的无独立头平面结构（即单头 head=1）
                 return dims[0], dims[1], 1
                 
+    active_params = MODEL_PARAMS if default_params is None else default_params
     return (
-        MODEL_PARAMS["head_dim"],
-        MODEL_PARAMS["sequence_length"],
-        MODEL_PARAMS["num_attention_heads"],
+        active_params["head_dim"],
+        active_params["sequence_length"],
+        active_params["num_attention_heads"],
     )
 
 
-def process_rope_tensors(input_dir, output_dir):
+def process_rope_tensors(input_dir, output_dir, params=None):
     """
     处理 rope 生成的所有 sub_op .bin 文件。
     """
     print(f"🚀 Starting RoPE tensor relayout in: {input_dir}")
+    active_params = MODEL_PARAMS if params is None else params
     
     bin_files = glob.glob(os.path.join(input_dir, "*.bin"))
     valid_files = [f for f in bin_files if "_subop-" in os.path.basename(f) and "rope" in os.path.basename(f)]
@@ -210,14 +213,14 @@ def process_rope_tensors(input_dir, output_dir):
         if not group_files:
             continue
 
-        total_n, tile_m, inferred_heads = infer_rope_params(group_files, target_prefix)
+        total_n, tile_m, inferred_heads = infer_rope_params(group_files, target_prefix, active_params)
         
         # 当 inferred_heads == 1 时，属于无独立 head 轴数据，
         # 按照设计：强行虚拟为 num_attention_heads 组。
         is_head_one_broadcasting = (inferred_heads == 1)
-        current_num_heads = MODEL_PARAMS["num_attention_heads"] if is_head_one_broadcasting else inferred_heads
+        current_num_heads = active_params["num_attention_heads"] if is_head_one_broadcasting else inferred_heads
         
-        slices_per_head = MODEL_PARAMS["slice_per_head"]
+        slices_per_head = active_params["slice_per_head"]
         
         print(f"🎯 Processing instance group: '{target_prefix}'")
         print(f"  🧩 [LOCAL PARAM] N={total_n}, M={tile_m}, LogicHeads={current_num_heads}, SlicesPerHead={slices_per_head} (IsBroadcasting={is_head_one_broadcasting})")
@@ -328,8 +331,22 @@ def process_rope_tensors(input_dir, output_dir):
 
     print(f"\n✅ All RoPE groups processed under: {output_dir}")
 
-if __name__ == "__main__":
+def main(argv=None):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    input_dir = os.path.abspath(os.path.join(current_dir, "..", "python_golden", "sub_ops"))
-    output_dir = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data", "rope"))
-    process_rope_tensors(input_dir, output_dir)
+    default_input_root = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
+    default_output_root = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data"))
+
+    parser = argparse.ArgumentParser(description="Relayout RoPE tensors.")
+    parser.add_argument("-i", "--input", default=default_input_root, help="Directory of the golden data root (or sub_ops dir).")
+    parser.add_argument("-o", "--output", default=default_output_root, help="Directory of the output data root.")
+    parser.add_argument("--config", default=CONFIG_PATH, help="Path to the config.json file.")
+    args = parser.parse_args(argv)
+
+    subop_dir = os.path.join(args.input, "sub_ops")
+    resolved_input = subop_dir if os.path.isdir(subop_dir) else args.input
+    params = load_model_params(args.config)
+    process_rope_tensors(resolved_input, os.path.join(args.output, "rope"), params=params)
+
+
+if __name__ == "__main__":
+    main()

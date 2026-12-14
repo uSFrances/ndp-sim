@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import os
 import glob
@@ -149,9 +150,9 @@ def split_op1_max_slices(head_data, matrix_id, slices_per_group):
         head_data = head_data.reshape(-1, 1)
     return [head_data.copy() for _ in range(slices_per_group)]
 
-def infer_softmax_params(group_files):
+def infer_softmax_params(group_files, default_num_heads=None):
     """从文件名里提取大于 1 的核心维度来推导切片参数"""
-    num_heads = MODEL_PARAMS["num_attention_heads"]
+    num_heads = MODEL_PARAMS["num_attention_heads"] if default_num_heads is None else default_num_heads
     for fp in group_files:
         filename = os.path.basename(fp)
         m = re.search(r"_shape([\dx]+)_dtype", filename)
@@ -162,14 +163,15 @@ def infer_softmax_params(group_files):
                 break
     return num_heads
 
-def process_softmax_tensors(input_dir, output_dir):
+def process_softmax_tensors(input_dir, output_dir, params=None):
     """
     处理 softmax 生成的所有 sub_op .bin 文件。
     """
     print(f"🚀 Starting Softmax tensor relayout in: {input_dir}")
-    
+    active_params = MODEL_PARAMS if params is None else params
+
     bin_files = glob.glob(os.path.join(input_dir, "*.bin"))
-    
+
     # 保持您原汁原味的文件查找方式不变
     valid_files = [f for f in bin_files if "soft_max" in f and "_subop" in f]
     if not valid_files:
@@ -188,8 +190,8 @@ def process_softmax_tensors(input_dir, output_dir):
         if not group_files:
             continue
 
-        num_heads = infer_softmax_params(group_files)
-        slices_per_group = MODEL_PARAMS["slice_per_head"]
+        num_heads = infer_softmax_params(group_files, active_params["num_attention_heads"])
+        slices_per_group = active_params["slice_per_head"]
         num_slices = slices_per_group * num_heads
         print(f"  🧩 Inferred params from filename: heads={num_heads}, slices_per_group={slices_per_group}")
 
@@ -301,8 +303,22 @@ def process_softmax_tensors(input_dir, output_dir):
 
     print(f"\n✅ All Softmax groups processed under: {output_dir}")
 
-if __name__ == "__main__":
+def main(argv=None):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    input_dir = os.path.abspath(os.path.join(current_dir, "..", "python_golden", "sub_ops"))
-    output_dir = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data", "softmax"))
-    process_softmax_tensors(input_dir, output_dir)
+    default_input_root = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
+    default_output_root = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data"))
+
+    parser = argparse.ArgumentParser(description="Relayout Softmax tensors.")
+    parser.add_argument("-i", "--input", default=default_input_root, help="Directory of the golden data root (or sub_ops dir).")
+    parser.add_argument("-o", "--output", default=default_output_root, help="Directory of the output data root.")
+    parser.add_argument("--config", default=CONFIG_PATH, help="Path to the config.json file.")
+    args = parser.parse_args(argv)
+
+    subop_dir = os.path.join(args.input, "sub_ops")
+    resolved_input = subop_dir if os.path.isdir(subop_dir) else args.input
+    params = load_model_params(args.config)
+    process_softmax_tensors(resolved_input, os.path.join(args.output, "softmax"), params=params)
+
+
+if __name__ == "__main__":
+    main()

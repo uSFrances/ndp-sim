@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import os
 import glob
@@ -282,8 +283,19 @@ def process_remote_sum_tensors(input_dir, output_dir):
 
     print(f"\n✅ All remote_sum groups processed under: {output_dir}")
 
-if __name__ == "__main__":
+def main(argv=None):
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    input_dir = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
-    output_dir = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data", "gemm_local"))
-    process_remote_sum_tensors(input_dir, output_dir)
+    default_input = os.path.abspath(os.path.join(current_dir, "..", "python_golden"))
+    default_output_root = os.path.abspath(os.path.join(current_dir, "..", "..", "model_execplan", "data"))
+
+    parser = argparse.ArgumentParser(description="Relayout remote_sum tensors.")
+    parser.add_argument("-i", "--input", default=default_input, help="Directory of the golden data.")
+    parser.add_argument("-o", "--output", default=default_output_root, help="Directory of the output data root.")
+    parser.add_argument("--config", default=None, help="Path to the config.json file.")
+    args = parser.parse_args(argv)
+
+    process_remote_sum_tensors(args.input, os.path.join(args.output, "gemm_local"))
+
+
+if __name__ == "__main__":
+    main()

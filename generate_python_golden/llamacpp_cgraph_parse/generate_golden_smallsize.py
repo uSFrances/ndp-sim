@@ -177,7 +177,7 @@ def run_transformer(store: TensorStore, cgraph: dict, output_dir: str) -> np.nda
                         # Split to silu and mul
                         oplib.current_node_prefix = f"blk.0_ffn_silu-0_op-unary"
                         ffn_silu = oplib.unary(store.get(srcs[0]))
-                        oplib.current_node_prefix = f"blk.0_ffn_gate_par-0_op_mul"
+                        oplib.current_node_prefix = f"blk.0_ffn_gate_par-0_op-mul"
                         # Result should be fp16
                         result = oplib.mul(ffn_silu, store.get(srcs[1]), dtype=np.float16)
                         store.set(id, result)
