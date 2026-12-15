@@ -1,0 +1,21 @@
+{
+  "used_slices": 28,
+  "operators": [
+    {
+      "id": "op0",
+      "type": "prefill_remote_sum_4slice_fp32MN_fp32MN",
+      "used_slices": "0b1000100010001000100010001000",
+      "inputs": {
+        "A": {
+          "shape": [1, "slice_per_head", "sequence_length*sequence_length"],
+          "remapping": null,
+          "source": "op-1"
+        }
+      },
+      "output": {
+        "shape": [1, 1, "sequence_length*sequence_length"],
+        "remapping": null
+      }
+    }
+  ]
+}

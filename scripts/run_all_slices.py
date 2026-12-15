@@ -6,12 +6,12 @@ import time
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG_PATH = BASE_DIR / 'jsons' / 'prefill_gemm_ring_4slice.json'
+DEFAULT_CONFIG_PATH = BASE_DIR / 'oplib' / 'jsons' / 'prefill_gemm_ring_4slice.json'
 DEFAULT_TEMPLATE_JSON = DEFAULT_CONFIG_PATH
-DEFAULT_GENERATED_JSON_DIR = BASE_DIR / 'generated_jsons'
-DEFAULT_OUTPUT_BASE_DIR = BASE_DIR / 'slices_output'
-DEFAULT_JSON_OUT_DIR = BASE_DIR / 'jsons'
-BITSTREAM_CMD = [sys.executable, str(BASE_DIR / "bitstream" / "main.py"), "--visualize-placement", "-c", "{json_path}", "-o", "{out_dir}"]
+DEFAULT_GENERATED_JSON_DIR = BASE_DIR / 'artifacts' / 'generated_jsons'
+DEFAULT_OUTPUT_BASE_DIR = BASE_DIR / 'artifacts' / 'slices_output'
+DEFAULT_JSON_OUT_DIR = BASE_DIR / 'oplib' / 'jsons'
+BITSTREAM_CMD = [sys.executable, str(BASE_DIR / "oplib" / "bitstream" / "main.py"), "--visualize-placement", "-c", "{json_path}", "-o", "{out_dir}"]
 DEFAULT_SLICE_COUNT = 4
 
 

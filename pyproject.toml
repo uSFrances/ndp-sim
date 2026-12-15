@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ndp-sim"
+version = "0.2.0"
+description = "Unified frontend, compiler, and hardware operator library for DRAM-mounted near-data processing simulation."
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+ndp-run = "frontend.cli:main"
+
+[tool.setuptools]
+package-dir = {
+    "frontend" = "frontend",
+    "compiler" = "compiler",
+    "oplib" = "oplib",
+    "bitstream" = "oplib/bitstream",
+    "config" = "oplib/config",
+    "execution_plan_generator" = "compiler/execplan/src/execution_plan_generator",
+    "address_remapping" = "compiler/remapping/src/address_remapping",
+}
+packages = [
+    "frontend",
+    "frontend.adapters",
+    "frontend.adapters.cgraph",
+    "frontend.adapters.cgraph.relayout",
+    "frontend.program_gen",
+    "frontend.data_gen",
+    "frontend.data_gen.relayout",
+    "frontend.data_gen.golden_runtime_v9",
+    "compiler",
+    "oplib",
+    "bitstream",
+    "bitstream.config",
+    "config",
+    "config.component_config",
+    "config.utils",
+    "execution_plan_generator",
+    "address_remapping",
+]

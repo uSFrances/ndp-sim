@@ -36,27 +36,28 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_CYCLE_SUMMARY = BASE_DIR / "doc" / "local_mse0_wdata_op_cycle_summary.json"
 DEFAULT_GRAPH = (
     BASE_DIR
-    / "generate_python_golden"
-    / "model_execplan"
+    / "compiler"
+    / "execplan"
     / "examples"
     / "layer0_decode_optimized_full.json"
 )
-DEFAULT_MODEL_CONFIG = BASE_DIR / "generate_python_golden" / "config_full.json"
+DEFAULT_MODEL_CONFIG = BASE_DIR / "configs" / "models" / "config_full.json"
 DEFAULT_PREFILL_SCRIPT = (
-    BASE_DIR / "address_remapping" / "scripts" / "estimate_ttft_from_config.py"
+    BASE_DIR / "compiler" / "remapping" / "scripts" / "estimate_ttft_from_config.py"
 )
 DEFAULT_PREFILL_CONFIG = (
-    BASE_DIR / "address_remapping" / "examples" / "configs" / "config.json"
+    BASE_DIR / "compiler" / "remapping" / "examples" / "configs" / "config.json"
 )
 DEFAULT_PREFILL_GRAPH = (
     BASE_DIR
-    / "address_remapping"
+    / "compiler"
+    / "remapping"
     / "examples"
     / "graphs"
     / "layer0"
     / "layer0_padding_0529.json"
 )
-DEFAULT_OUTPUT_DIR = BASE_DIR / "outputs" / "tps"
+DEFAULT_OUTPUT_DIR = BASE_DIR / "artifacts" / "perf" / "tps"
 DEFAULT_FREQ_MHZ = 800.0
 DEFAULT_NUM_LAYERS = 28
 DEFAULT_MODEL_NAME = "DeepSeek-R1-Distill-Qwen-1.5B"

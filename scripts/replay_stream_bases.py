@@ -8,8 +8,10 @@ from dataclasses import replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EXECPLAN_ROOT = REPO_ROOT / "model_execplan"
-sys.path.insert(0, str(EXECPLAN_ROOT / "src"))
+EXECPLAN_ROOT = REPO_ROOT / "compiler" / "execplan"
+for _p in (EXECPLAN_ROOT / "src", REPO_ROOT / "oplib"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from execution_plan_generator.address_planner import AddressPlanner  # noqa: E402
 from execution_plan_generator.config_stream_decoder import (  # noqa: E402
@@ -156,7 +158,7 @@ def main() -> None:
         "--output-dir",
         type=Path,
         default=None,
-        help="Compiled output directory (defaults to model_execplan/output/<graph_json.stem>)",
+        help="Compiled output directory (defaults to artifacts/execplan/<graph_json.stem>)",
     )
     parser.add_argument(
         "--row-alignment",
@@ -166,7 +168,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     graph_file = args.graph_json.resolve()
-    output_dir = args.output_dir.resolve() if args.output_dir is not None else (EXECPLAN_ROOT / "output" / graph_file.stem)
+    output_dir = (
+        args.output_dir.resolve()
+        if args.output_dir is not None
+        else (REPO_ROOT / "artifacts" / "execplan" / graph_file.stem)
+    )
     build(graph_file, output_dir, row_alignment=args.row_alignment)
 
 
